@@ -37,6 +37,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.action = #selector(togglePopover(_:))
             button.imagePosition = .imageLeading
             button.imageScaling = .scaleProportionallyDown
+            if let appearanceOverride {
+                button.appearance = appearanceOverride
+            }
         }
 
         model.$state
@@ -213,9 +216,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let percent = state.displayBattery
         let charging = liveReading && state.charging
 
-        let symbol = BatteryIcon.symbolName(percent: percent, connected: showsPercent)
-        button.image = makeMenuBarImage(
-            symbolName: symbol,
+        // Custom mouse-shaped template icon (fill = battery level) instead of
+        // the system battery symbol, so it cannot be mistaken for the Mac's
+        // own battery indicator.
+        button.image = MenuBarIcon.image(
+            percent: percent,
             charging: charging,
             inferredCharging: inferred,
             active: showsPercent
@@ -243,84 +248,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.toolTip = "SCYROX 接收器未连接"
         }
         button.setAccessibilityLabel("SCYROX 鼠标电量 \(titleText)")
-    }
-
-    /// Draws the battery glyph (plus a bolt when charging) into a template
-    /// image. Definitive charging uses a solid bolt; the inferred dock-charging
-    /// guess uses an outlined bolt and a slightly dimmed glyph. Dimmed further
-    /// when no percentage is available.
-    private func makeMenuBarImage(
-        symbolName: String,
-        charging: Bool,
-        inferredCharging: Bool,
-        active: Bool
-    ) -> NSImage? {
-        let batteryConfig = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
-        guard let battery = NSImage(systemSymbolName: symbolName, accessibilityDescription: "电池")?
-            .withSymbolConfiguration(batteryConfig) else {
-            return nil
-        }
-
-        var bolt: NSImage?
-        if charging {
-            let boltConfig = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .bold)
-            bolt = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "充电")?
-                .withSymbolConfiguration(boltConfig)
-        } else if inferredCharging {
-            let boltConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .medium)
-            bolt = NSImage(systemSymbolName: "bolt", accessibilityDescription: "可能正在充电（推测）")?
-                .withSymbolConfiguration(boltConfig)
-        }
-
-        let spacing: CGFloat = bolt == nil ? 0 : 0.5
-        let width = battery.size.width + spacing + (bolt?.size.width ?? 0)
-        let height = max(battery.size.height, bolt?.size.height ?? 0)
-        let canvasSize = NSSize(width: ceil(width), height: ceil(height))
-
-        let scale = NSScreen.main?.backingScaleFactor ?? 2
-        let pixelWidth = max(1, Int(ceil(canvasSize.width * scale)))
-        let pixelHeight = max(1, Int(ceil(canvasSize.height * scale)))
-        let image: NSImage
-        if let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pixelWidth,
-            pixelsHigh: pixelHeight,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) {
-            rep.size = canvasSize
-            image = NSImage(size: canvasSize)
-            image.addRepresentation(rep)
-        } else {
-            image = NSImage(size: canvasSize)
-        }
-        image.lockFocus()
-        let batteryAlpha: CGFloat = active ? (inferredCharging ? 0.78 : 1.0) : 0.4
-        let boltAlpha: CGFloat = active ? (inferredCharging ? 0.86 : 1.0) : 0.4
-        battery.draw(
-            at: NSPoint(x: 0, y: (canvasSize.height - battery.size.height) / 2),
-            from: .zero,
-            operation: .sourceOver,
-            fraction: batteryAlpha
-        )
-        if let bolt {
-            bolt.draw(
-                at: NSPoint(
-                    x: battery.size.width + spacing,
-                    y: (canvasSize.height - bolt.size.height) / 2 - 0.5
-                ),
-                from: .zero,
-                operation: .sourceOver,
-                fraction: boltAlpha
-            )
-        }
-        image.unlockFocus()
-        image.isTemplate = true
-        return image
     }
 }

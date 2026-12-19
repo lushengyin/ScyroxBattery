@@ -8,7 +8,7 @@ final class AppModel: ObservableObject {
     @Published var launchAtLoginMessage: String?
 
     let hid: HIDController
-    /// Debug/verification hook: `SCYROX_BATTERY_DEMO_STATE=charging|docked|disconnected|low|refreshing|receiver-off`
+    /// Debug/verification hook: `SCYROX_BATTERY_DEMO_STATE=connected|charging|docked|disconnected|low|refreshing|receiver-off`
     /// renders a fixed state without a mouse attached (used for preview screenshots).
     private let demoStateName: String?
 
@@ -33,6 +33,11 @@ final class AppModel: ObservableObject {
         state.receiverSerial = "AA26110217193"
         state.lastUpdate = Date()
         switch name.lowercased() {
+        case "connected":
+            state.mouseConnected = true
+            state.battery = 76
+            state.mouseVID = 0x395A
+            state.mousePID = 0x0009
         case "charging":
             state.mouseConnected = true
             state.battery = 68

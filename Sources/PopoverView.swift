@@ -251,7 +251,7 @@ struct PopoverView: View {
                     StatusPill(text: statusLine, tone: statusTone)
                 }
                 HStack(alignment: .center, spacing: 12) {
-                    BatteryGlyph(
+                    MouseGlyph(
                         percent: displayBattery,
                         charging: state.charging && hasReading,
                         inferredCharging: inferred,
@@ -566,11 +566,16 @@ private struct StatusPill: View {
     }
 }
 
-private struct BatteryGlyph: View {
+private struct MouseGlyph: View {
     let percent: Int?
     let charging: Bool
     var inferredCharging: Bool = false
     let active: Bool
+
+    private let bodySize = CGSize(
+        width: MouseGlyphGeometry.designSize.width,
+        height: MouseGlyphGeometry.designSize.height
+    )
 
     private var fraction: CGFloat {
         guard active, let percent else { return 0 }
@@ -597,82 +602,203 @@ private struct BatteryGlyph: View {
         return Palette.lime
     }
 
+    private var outlineColor: Color {
+        active ? Color.white.opacity(inferredCharging ? 0.30 : 0.38) : Color.white.opacity(0.15)
+    }
+
+    private var wheelColors: [Color] {
+        if !active { return [Color.white.opacity(0.20), Color.white.opacity(0.10)] }
+        if inferredCharging { return [Palette.limeBright.opacity(0.75), Palette.lime.opacity(0.62)] }
+        if isLow { return [Palette.hex(0xFFC08A), Palette.red] }
+        if charging { return [Palette.hex(0xDEFFA6), Palette.hex(0x74F28A)] }
+        return [Palette.limeBright, Palette.lime]
+    }
+
+    private var glowColor: Color {
+        guard active else { return .clear }
+        if inferredCharging { return Palette.lime.opacity(0.20) }
+        if isLow { return Palette.red.opacity(0.30) }
+        if charging { return Palette.green.opacity(0.32) }
+        return Palette.lime.opacity(0.30)
+    }
+
+    private func scaledX(_ value: CGFloat) -> CGFloat {
+        value / MouseGlyphGeometry.designSize.width * bodySize.width
+    }
+
+    private func scaledY(_ value: CGFloat) -> CGFloat {
+        value / MouseGlyphGeometry.designSize.height * bodySize.height
+    }
+
     var body: some View {
-        HStack(spacing: 3.5) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10.5, style: .continuous)
-                    .fill(Color.black.opacity(0.36))
-
-                GeometryReader { geo in
-                    let inset: CGFloat = 4.5
-                    let usable = max(0, geo.size.width - inset * 2)
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: fillColors,
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: usable * fraction, height: geo.size.height - inset * 2)
-                        .offset(x: inset, y: inset)
-                        .opacity(active ? 1 : 0)
-                        .animation(.easeInOut(duration: 0.45), value: fraction)
-                }
-
-                // Soft vertical sheen over the fill.
-                RoundedRectangle(cornerRadius: 10.5, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.16), Color.white.opacity(0), Color.black.opacity(0.12)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .padding(1.4)
-                    .allowsHitTesting(false)
-
-                RoundedRectangle(cornerRadius: 10.5, style: .continuous)
-                    .strokeBorder(
-                        active ? Color.white.opacity(0.34) : Color.white.opacity(0.16),
-                        lineWidth: 2
-                    )
-            }
-            .frame(width: 82, height: 42)
-
-            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                .fill(active ? Color.white.opacity(0.32) : Color.white.opacity(0.15))
-                .frame(width: 4.5, height: 17)
-
-            ZStack {
-                Image(systemName: "bolt.fill")
-                    .font(.system(size: 13, weight: .heavy))
-                    .foregroundStyle(boltColor)
-                    .shadow(color: boltColor.opacity(0.65), radius: 4)
-                    .opacity(charging ? 1 : 0)
-                    .scaleEffect(charging ? 1 : 0.6)
-
-                // Outline bolt + dashed halo mark the dock-charging guess as
-                // distinct from the solid bolt used for definitive charging.
-                Image(systemName: "bolt")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Palette.lime.opacity(0.86))
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                Palette.lime.opacity(0.30),
-                                style: StrokeStyle(lineWidth: 0.7, dash: [2.2, 2.2])
-                            )
-                            .frame(width: 17.5, height: 17.5)
-                    )
-                    .opacity(inferredCharging ? 1 : 0)
-                    .scaleEffect(inferredCharging ? 1 : 0.7)
-            }
-            .frame(width: 12, height: 20, alignment: .leading)
-            .animation(.easeInOut(duration: 0.25), value: charging)
-            .animation(.easeInOut(duration: 0.25), value: inferredCharging)
+        HStack(alignment: .top, spacing: 2) {
+            mouseBody
+            boltSlot
         }
-        .frame(height: 42)
+        .frame(height: bodySize.height, alignment: .top)
+        .accessibilityHidden(true)
+    }
+
+    private var mouseBody: some View {
+        ZStack {
+            // Hollow shell interior, so the rising fill reads as a battery gauge.
+            MouseBodyShape()
+                .fill(Color.black.opacity(0.42))
+
+            // Battery fill rising from the tail (bottom) of the mouse.
+            GeometryReader { geo in
+                LinearGradient(colors: fillColors, startPoint: .top, endPoint: .bottom)
+                    .frame(width: geo.size.width, height: geo.size.height * fraction)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
+                    .opacity(active ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.45), value: fraction)
+            }
+            .clipShape(MouseBodyShape())
+
+            // Glossy shell sheen.
+            MouseBodyShape()
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.16), Color.white.opacity(0), Color.black.opacity(0.18)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+            // Bright surface line at the top of the fill.
+            if active && fraction > 0.001 && fraction < 0.999 {
+                GeometryReader { geo in
+                    ZStack(alignment: .top) {
+                        Rectangle()
+                            .fill(Color.black.opacity(inferredCharging ? 0.16 : 0.24))
+                            .frame(height: 2.2)
+                        Rectangle()
+                            .fill(Color.white.opacity(inferredCharging ? 0.30 : 0.50))
+                            .frame(height: 1.1)
+                    }
+                    .frame(width: geo.size.width)
+                    .offset(y: geo.size.height * (1 - fraction) - 1.1)
+                }
+                .clipShape(MouseBodyShape())
+                .allowsHitTesting(false)
+            }
+
+            // Slim side buttons on the left flank.
+            ForEach(MouseGlyphGeometry.sideButtons.indices, id: \.self) { index in
+                let rect = MouseGlyphGeometry.sideButtons[index]
+                Capsule(style: .continuous)
+                    .fill(Color.black.opacity(active ? 0.40 : 0.22))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.white.opacity(active ? 0.30 : 0.14), lineWidth: 0.6)
+                    )
+                    .frame(width: scaledX(rect.width), height: scaledY(rect.height))
+                    .position(x: scaledX(rect.midX), y: scaledY(rect.midY))
+            }
+
+            // Left/right button split + curved seam, engraved as a dark
+            // groove with a light core so it reads over both the bright fill
+            // and the dark empty shell.
+            MouseSeamShape()
+                .stroke(
+                    Color.black.opacity(active ? 0.50 : 0.22),
+                    style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)
+                )
+            MouseSeamShape()
+                .stroke(
+                    Color.white.opacity(active ? 0.36 : 0.15),
+                    style: StrokeStyle(lineWidth: 1.0, lineCap: .round, lineJoin: .round)
+                )
+
+            // Scroll-wheel recess and wheel.
+            RoundedRectangle(cornerRadius: 4.8, style: .continuous)
+                .fill(Color.black.opacity(0.66))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4.8, style: .continuous)
+                        .strokeBorder(Color.white.opacity(active ? 0.18 : 0.10), lineWidth: 0.7)
+                )
+                .frame(
+                    width: scaledX(MouseGlyphGeometry.wheelRecessSize.width),
+                    height: scaledY(MouseGlyphGeometry.wheelRecessSize.height)
+                )
+                .position(
+                    x: scaledX(MouseGlyphGeometry.wheelCenter.x),
+                    y: scaledY(MouseGlyphGeometry.wheelCenter.y)
+                )
+
+            RoundedRectangle(cornerRadius: 2.4, style: .continuous)
+                .fill(
+                    LinearGradient(colors: wheelColors, startPoint: .top, endPoint: .bottom)
+                )
+                .frame(
+                    width: scaledX(MouseGlyphGeometry.wheelSize.width),
+                    height: scaledY(MouseGlyphGeometry.wheelSize.height)
+                )
+                .position(
+                    x: scaledX(MouseGlyphGeometry.wheelCenter.x),
+                    y: scaledY(MouseGlyphGeometry.wheelCenter.y)
+                )
+                .overlay(
+                    // Subtle scroll-wheel ribs.
+                    VStack(spacing: scaledY(2.4)) {
+                        ForEach(0..<3, id: \.self) { _ in
+                            Capsule()
+                                .fill(Color.black.opacity(active ? 0.34 : 0.16))
+                                .frame(width: scaledX(2.6), height: 0.7)
+                        }
+                    }
+                )
+                .shadow(color: charging && active ? wheelColors[0].opacity(0.6) : .clear, radius: 3)
+
+            // Body outline on top.
+            MouseBodyShape()
+                .stroke(outlineColor, lineWidth: 2)
+        }
+        .frame(width: bodySize.width, height: bodySize.height)
+        .shadow(color: glowColor, radius: 9)
+    }
+
+    private var boltSlot: some View {
+        ZStack {
+            Image(systemName: "bolt.fill")
+                .font(.system(size: 15, weight: .heavy))
+                .foregroundStyle(boltColor)
+                .shadow(color: boltColor.opacity(0.65), radius: 4.5)
+                .opacity(charging ? 1 : 0)
+                .scaleEffect(charging ? 1 : 0.6)
+
+            // Outline bolt + dashed halo mark the dock-charging guess as
+            // distinct from the solid bolt used for definitive charging.
+            Image(systemName: "bolt")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Palette.lime.opacity(0.86))
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            Palette.lime.opacity(0.30),
+                            style: StrokeStyle(lineWidth: 0.8, dash: [2.6, 2.4])
+                        )
+                        .frame(width: 21, height: 21)
+                )
+                .opacity(inferredCharging ? 1 : 0)
+                .scaleEffect(inferredCharging ? 1 : 0.7)
+        }
+        .frame(width: 22, height: 24)
+        .padding(.top, 7)
+        .animation(.easeInOut(duration: 0.25), value: charging)
+        .animation(.easeInOut(duration: 0.25), value: inferredCharging)
+    }
+}
+
+private struct MouseBodyShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(MouseGlyphGeometry.bodyPath(in: rect, flipped: true))
+    }
+}
+
+private struct MouseSeamShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(MouseGlyphGeometry.seamPath(in: rect, flipped: true))
     }
 }
 

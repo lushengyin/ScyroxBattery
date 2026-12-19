@@ -6,9 +6,9 @@
 
 ## 功能
 
-- **菜单栏实时显示电量**：电池图标 + 百分比（如 `🔋 45%`）；充电时在电池图标旁显示闪电符号；鼠标未连接或接收器未插入时图标与文字变暗并显示 `—`。
+- **菜单栏实时显示电量**：自绘鼠标形状模板图标（机身液位随电量上升，自动适配浅色/深色菜单栏）+ 百分比（如 `76%`）；确定充电时在鼠标旁显示实心闪电；鼠标未连接或接收器未插入时图标与文字变暗并显示 `—`。
 - **点击状态项弹出面板**（原生材质 + 自适应浅色/深色外观，图标同款近黑 + 酸橙绿主视觉）：
-  - 顶部主卡片：自绘矢量电池图标、圆角大号电量百分比与状态胶囊（已连接 / 充电中 / 鼠标未连接）
+  - 顶部主卡片：自绘矢量鼠标图标（俯视轮廓、滚轮与按键分割线，机身液位高度表示电量百分比；充电实心闪电 / 推测空心闪电）、圆角大号电量百分比与状态胶囊（已连接 / 充电中 / 鼠标未连接）
   - 分组信息卡片（状态 / 设备信息）：电池电量、充电状态、USB 供电状态
   - 鼠标连接状态、接收器连接状态
   - 上次更新时间（HH:mm:ss）
@@ -19,7 +19,7 @@
   - 监听接收器输入报告（Report ID 8）中的电池通知（命令 `0x0E`）、USB 供电/充电通知（`0x20`）、无线连接状态通知（`0x2A`）。
   - 每 30 秒轮询一次设备卡片命令（命令 `46` / `0x2E`，十六进制报文首字节 `0x08` 后跟 `0x2E`）作为兜底；打开面板时也会立即刷新。
 - **底座充电推测（启发式）**：鼠标放在接收器充电座上时会关闭 2.4G 无线链路，协议里没有任何实时充电字段。App 会在「接收器在线 + 鼠标无线断开 + 上次已知电量在 0–99%」时显示明确的推测状态「可能正在充电（推测）」：
-  - 面板顶部保留上次电量百分比（标注「上次电量」「60%（上次）」），使用暗色酸橙填充、虚线描边空心闪电和虚线边框「推测」胶囊；充电状态行显示「可能正在充电（推测）」，悬停有原因提示。
+  - 面板顶部保留上次电量百分比（标注「上次电量」「60%（上次）」），鼠标机身使用暗色酸橙液位填充、虚线描边空心闪电和虚线边框「推测」胶囊；充电状态行显示「可能正在充电（推测）」，悬停有原因提示。
   - 菜单栏保留百分比（字色变暗）并显示空心闪电（区别于真实充电的实心闪电）；提示为「可能正在充电（推测…）」。
   - 真实充电信号（卡片 `byte[5] == 1` 或通知 `0x20`）始终优先，显示确定的「充电中」；上次电量为 100% 或没有上次电量（例如 App 启动时鼠标已在底座上）则不推测，维持「鼠标未连接」/`—`；鼠标重连、真实充电或接收器拔出会立即清除推测状态。
 - **设备热插拔/睡眠唤醒**：通过 `IOHIDManager` 匹配/移除回调感知接收器拔出与重新插入；监听 `NSWorkspace.didWakeNotification`，唤醒后重新枚举并打开接收器；请求连续超时也会自动重新打开 HID 接口。
@@ -85,7 +85,7 @@ open /Applications/ScyroxBattery.app
 ```
 
 - 应用是纯菜单栏应用（`LSUIElement = true`），不会出现在 Dock 中。
-- 菜单栏点击电池图标弹出面板；面板内可点"刷新"或"退出"。
+- 菜单栏点击鼠标图标弹出面板；面板内可点"刷新"或"退出"。
 - 首次运行 macOS 可能会询问是否允许应用从"下载"位置运行；本地构建的 ad-hoc 签名应用通常无提示。
 
 ### 开机自动启动
@@ -112,11 +112,18 @@ open /Applications/ScyroxBattery.app
 - `kill -USR1 <pid>`：切换弹出面板（便于脚本/截图，不依赖鼠标点击）。
 - `kill -USR2 <pid>`：把当前运行中的应用自身窗口渲染成 PNG，并写出 `state.json` 到 `/tmp/scyrox_battery_snapshot/`（可用环境变量 `SCYROX_BATTERY_SNAPSHOT_DIR` 改目录）。包含 `status-item.png`、`popover-content.png` 及通过 WindowServer 捕获自身窗口的 `capture-status-item.png`、`capture-popover.png`。
 - `SCYROX_BATTERY_APPEARANCE=light|dark`：强制应用浅色/深色外观，便于分别截图验证。
-- `SCYROX_BATTERY_DEMO_STATE=charging|docked|disconnected|low|refreshing|receiver-off`：不依赖真实鼠标，按指定状态渲染面板（`docked` / `inferred` 为底座充电推测状态，仅用于预览截图）。
+- `SCYROX_BATTERY_DEMO_STATE=connected|charging|docked|disconnected|low|refreshing|receiver-off`：不依赖真实鼠标，按指定状态渲染面板（`connected` 为 76% 已连接，`docked` / `inferred` 为底座充电推测状态，仅用于预览截图）。
 
 ## 截图证据
 
-- `screenshots/menubar-crop.png`：菜单栏状态项 `🔋 45%` + 展开面板（从下方 `screenshot.png` 裁切，便于查看）。
+- `screenshots/popover-v4.png` / `popover-v4-dark.png`：鼠标形状矢量主视觉（俯视鼠标轮廓 + 滚轮/按键细节，机身液位 = 电量）的已连接 76% 状态（浅色 / 深色，WindowServer 自捕获真实窗口）。
+- `screenshots/popover-v4-charging.png`：确定充电（68%，绿色液位 + 实心闪电）演示状态。
+- `screenshots/popover-v4-docked.png` / `popover-v4-docked-dark.png`：底座充电推测状态（60%，暗色酸橙液位 + 空心闪电 + 虚线光环与「推测」胶囊）。
+- `screenshots/popover-v4-disconnected.png`：鼠标未连接状态（变暗空心鼠标轮廓，百分比 `—`）。
+- `screenshots/popover-v4-low.png`：低电量（12%，橙红液位告警）。
+- `screenshots/menubar-v4.png`：新菜单栏状态项的浅色 / 深色合成预览（已连接 76%、充电中 68%、推测充电 60%、未连接 —；像素来自运行中 App 自捕获的状态项按钮）。
+- `screenshots/menubar-v4-1x-2x.png`：菜单栏模板图标 1× / 2× 渲染检查（含 1× 最近邻放大 4× 的像素视图，确认 16–18pt 下仍清晰可辨）。
+- `screenshots/menubar-crop.png`：旧版菜单栏状态项 `🔋 45%` + 展开面板（保留作对比，从下方 `screenshot.png` 裁切）。
 - `screenshots/screenshot.png`：按状态项与弹窗的真实屏幕坐标合成的全屏截图。
 - `screenshots/popover-v2.png` / `popover-v2-dark.png`：重新设计后的面板（浅色 / 深色，366×516，WindowServer 自捕获真实窗口）。
 - `screenshots/popover-v2-charging.png` / `popover-v2-disconnected.png`：充电中与鼠标未连接状态预览（演示状态渲染）。
@@ -155,13 +162,15 @@ open /Applications/ScyroxBattery.app
 
 ```text
 Sources/
-  main.swift           应用入口（NSApplication, accessory）
-  AppDelegate.swift    状态栏项、弹窗、菜单栏图标绘制、调试信号/自捕获
-  AppModel.swift       SwiftUI ObservableObject、开机自启动（SMAppService）
-  PopoverView.swift    弹出面板界面
-  HIDController.swift  IOHIDManager/IOHIDDevice 枚举、打开、轮询、通知、唤醒/重插
-  DeviceState.swift    状态模型与电池图标映射
-  Protocol.swift       64 字节报文构造/校验/解析
+  main.swift              应用入口（NSApplication, accessory）
+  AppDelegate.swift       状态栏项、弹窗、调试信号/自捕获
+  AppModel.swift          SwiftUI ObservableObject、开机自启动（SMAppService）
+  PopoverView.swift       弹出面板界面（含主卡片鼠标液位图标）
+  MenuBarIcon.swift       菜单栏鼠标形状模板图标（矢量绘制，填充=电量，充电闪电）
+  MouseGlyphGeometry.swift 鼠标轮廓/滚轮/闪电矢量路径（面板与菜单栏共用）
+  HIDController.swift     IOHIDManager/IOHIDDevice 枚举、打开、轮询、通知、唤醒/重插
+  DeviceState.swift       状态模型与状态行电池图标映射
+  Protocol.swift          64 字节报文构造/校验/解析
 Tests/main.swift       协议解析单元检查
 Resources/Info.plist   应用 Info.plist（LSUIElement）
 build.sh               构建 + ad-hoc 签名 -> build/ScyroxBattery.app
