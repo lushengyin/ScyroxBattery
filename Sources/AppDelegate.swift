@@ -9,11 +9,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var toggleSignalSource: DispatchSourceSignal?
     private var snapshotSignalSource: DispatchSourceSignal?
+    private var appearanceOverride: NSAppearance?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Debug/verification hook: `SCYROX_BATTERY_APPEARANCE=dark|light`
+        // forces the appearance so both popover renderings can be captured.
+        if let appearance = ProcessInfo.processInfo.environment["SCYROX_BATTERY_APPEARANCE"]?.lowercased(),
+           appearance == "dark" || appearance == "light" {
+            let forced = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
+            appearanceOverride = forced
+            NSApp.appearance = forced
+        }
+
         model = AppModel()
 
         let hosting = NSHostingController(rootView: PopoverView(model: model))
+        hosting.sizingOptions = [.preferredContentSize]
+        hosting.view.appearance = appearanceOverride
         popover = NSPopover()
         popover.contentViewController = hosting
         popover.behavior = .transient
@@ -180,6 +192,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             model.refresh()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            if let appearanceOverride {
+                popover.contentViewController?.view.appearance = appearanceOverride
+                popover.contentViewController?.view.window?.appearance = appearanceOverride
+            }
             NSApp.activate(ignoringOtherApps: true)
         }
     }

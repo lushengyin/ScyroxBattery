@@ -7,8 +7,9 @@
 ## 功能
 
 - **菜单栏实时显示电量**：电池图标 + 百分比（如 `🔋 45%`）；充电时在电池图标旁显示闪电符号；鼠标未连接或接收器未插入时图标与文字变暗并显示 `—`。
-- **点击状态项弹出面板**：
-  - 电池电量、充电状态、USB 供电状态
+- **点击状态项弹出面板**（原生材质 + 自适应浅色/深色外观，图标同款近黑 + 酸橙绿主视觉）：
+  - 顶部主卡片：自绘矢量电池图标、圆角大号电量百分比与状态胶囊（已连接 / 充电中 / 鼠标未连接）
+  - 分组信息卡片（状态 / 设备信息）：电池电量、充电状态、USB 供电状态
   - 鼠标连接状态、接收器连接状态
   - 上次更新时间（HH:mm:ss）
   - 鼠标设备 VID:PID、接收器序列号
@@ -104,12 +105,16 @@ open /Applications/ScyroxBattery.app
 
 - `kill -USR1 <pid>`：切换弹出面板（便于脚本/截图，不依赖鼠标点击）。
 - `kill -USR2 <pid>`：把当前运行中的应用自身窗口渲染成 PNG，并写出 `state.json` 到 `/tmp/scyrox_battery_snapshot/`（可用环境变量 `SCYROX_BATTERY_SNAPSHOT_DIR` 改目录）。包含 `status-item.png`、`popover-content.png` 及通过 WindowServer 捕获自身窗口的 `capture-status-item.png`、`capture-popover.png`。
+- `SCYROX_BATTERY_APPEARANCE=light|dark`：强制应用浅色/深色外观，便于分别截图验证。
+- `SCYROX_BATTERY_DEMO_STATE=charging|disconnected|low|refreshing|receiver-off`：不依赖真实鼠标，按指定状态渲染面板（仅用于预览截图）。
 
 ## 截图证据
 
 - `screenshots/menubar-crop.png`：菜单栏状态项 `🔋 45%` + 展开面板（从下方 `screenshot.png` 裁切，便于查看）。
 - `screenshots/screenshot.png`：按状态项与弹窗的真实屏幕坐标合成的全屏截图。
-- `screenshots/popover.png`：运行中的 App 通过 WindowServer 捕获的自身弹窗窗口（672×788，含箭头与圆角）。
+- `screenshots/popover-v2.png` / `popover-v2-dark.png`：重新设计后的面板（浅色 / 深色，366×516，WindowServer 自捕获真实窗口）。
+- `screenshots/popover-v2-charging.png` / `popover-v2-disconnected.png`：充电中与鼠标未连接状态预览（演示状态渲染）。
+- `screenshots/popover.png`：旧版面板截图（保留作对比，672×788，含箭头与圆角）。
 - `screenshots/status-item.png`：运行中的 App 捕获的菜单栏状态项按钮（146×48，@2x）。
 
 > 说明：当前工作 shell 的父进程（Orca Agents）没有"屏幕录制"TCC 权限，系统 `screencapture` 只能拿到桌面壁纸与左侧应用菜单，拿不到其他应用窗口和状态栏项目（Orca Computer Use 的截图也因同一原因失败）。因此 `screenshot.png` 的菜单栏空白区域来自系统 `screencapture`，而状态项和弹窗像素来自运行中的 App 自身通过 WindowServer 捕获的真实窗口（`capture-status-item.png` / `capture-popover.png`），再按 App 报告的真实坐标贴回屏幕截图。原始窗口捕获图也已一并保存。

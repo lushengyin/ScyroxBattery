@@ -8,16 +8,68 @@ final class AppModel: ObservableObject {
     @Published var launchAtLoginMessage: String?
 
     let hid: HIDController
+    /// Debug/verification hook: `SCYROX_BATTERY_DEMO_STATE=charging|disconnected|low|refreshing`
+    /// renders a fixed state without a mouse attached (used for preview screenshots).
+    private let demoStateName: String?
 
     init() {
+        let demo = ProcessInfo.processInfo.environment["SCYROX_BATTERY_DEMO_STATE"]
+        demoStateName = demo
         hid = HIDController()
         hid.onChange = { [weak self] newState in
-            self?.state = newState
+            guard let self, self.demoStateName == nil else { return }
+            self.state = newState
+        }
+        if let demo, let demoState = AppModel.makeDemoState(demo) {
+            state = demoState
         }
         refreshLaunchAtLogin()
     }
 
+    private static func makeDemoState(_ name: String) -> DeviceState? {
+        var state = DeviceState()
+        state.receiverConnected = true
+        state.receiverPID = 8
+        state.receiverSerial = "AA26110217193"
+        state.lastUpdate = Date()
+        switch name.lowercased() {
+        case "charging":
+            state.mouseConnected = true
+            state.battery = 68
+            state.charging = true
+            state.usbPower = true
+            state.mouseVID = 0x395A
+            state.mousePID = 0x0009
+        case "disconnected":
+            state.mouseConnected = false
+        case "low":
+            state.mouseConnected = true
+            state.battery = 12
+            state.mouseVID = 0x395A
+            state.mousePID = 0x0009
+        case "refreshing":
+            state.mouseConnected = true
+            state.battery = 45
+            state.mouseVID = 0x395A
+            state.mousePID = 0x0009
+            state.isRefreshing = true
+        case "receiver-off":
+            state = DeviceState()
+        default:
+            return nil
+        }
+        return state
+    }
+
     func refresh() {
+        if demoStateName != nil {
+            guard !state.isRefreshing else { return }
+            state.isRefreshing = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.state.isRefreshing = false
+            }
+            return
+        }
         hid.refreshNow()
     }
 

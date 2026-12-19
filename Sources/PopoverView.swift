@@ -1,27 +1,56 @@
 import SwiftUI
+import AppKit
+
+// MARK: - Palette
+
+/// Shared colour tokens for the popover. The hero card keeps the app icon's
+/// near-black + acid-lime identity in both appearances; everything around it
+/// adapts to the system light/dark material.
+private enum Palette {
+    static func hex(_ value: UInt32, opacity: Double = 1) -> Color {
+        Color(
+            .sRGB,
+            red: Double((value >> 16) & 0xFF) / 255,
+            green: Double((value >> 8) & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255,
+            opacity: opacity
+        )
+    }
+
+    static let limeBright = hex(0xD4FF7E)
+    static let lime = hex(0xA8F03C)
+    static let limeCore = hex(0x74D01E)
+    static let limeDeep = hex(0x5EAE16)
+    static let green = hex(0x4BE58A)
+    static let blue = hex(0x4FA8FF)
+    static let teal = hex(0x32C9B5)
+    static let amber = hex(0xFFB23F)
+    static let red = hex(0xFF5F52)
+    static let purple = hex(0x9E90FF)
+    static let gray = hex(0x9AA0A8)
+}
+
+private extension Color {
+    /// System label colour with explicit opacity, adapted to the appearance.
+    static func label(_ scheme: ColorScheme, _ opacity: Double) -> Color {
+        Color.primary.opacity(scheme == .dark ? opacity : min(1, opacity + 0.06))
+    }
+}
+
+// MARK: - Root popover
 
 struct PopoverView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
 
     private var state: DeviceState { model.state }
+    private var isDark: Bool { colorScheme == .dark }
 
-    private var displaySymbol: String {
-        if state.charging && state.hasBatteryReading {
-            return "battery.100.bolt"
-        }
-        return BatteryIcon.symbolName(percent: state.battery, connected: state.hasBatteryReading)
-    }
+    private var hasReading: Bool { state.hasBatteryReading }
 
-    private var displayBattery: String {
-        guard state.hasBatteryReading, let value = state.battery else { return "—" }
-        return "\(value)%"
-    }
-
-    private var accentColor: Color {
-        guard state.hasBatteryReading, let value = state.battery else { return .secondary }
-        if state.charging { return .green }
-        if value <= 20 { return .red }
-        return .primary
+    private var batteryNumber: String {
+        guard hasReading, let value = state.battery else { return "—" }
+        return "\(value)"
     }
 
     private var statusLine: String {
@@ -32,12 +61,48 @@ struct PopoverView: View {
         return "已连接 · 未充电"
     }
 
+    private var statusTone: StatusPill.Tone {
+        guard state.receiverConnected, state.mouseConnected else { return .inactive }
+        if state.charging { return .charging }
+        if let value = state.battery, value <= 20 { return .low }
+        return .connected
+    }
+
+    private var heroAccent: Color {
+        guard hasReading else { return Palette.gray }
+        if state.charging { return Palette.green }
+        if let value = state.battery, value <= 20 { return Palette.red }
+        return Palette.lime
+    }
+
+    private var batteryRowTint: Color {
+        guard hasReading else { return Palette.gray }
+        if state.charging { return Palette.green }
+        if let value = state.battery, value <= 20 { return Palette.red }
+        return Palette.lime
+    }
+
     private var lastUpdateText: String {
         guard let date = state.lastUpdate else { return "—" }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "HH:mm:ss"
         return formatter.string(from: date)
+    }
+
+    private var chargingText: String {
+        guard hasReading else { return "—" }
+        return state.charging ? "充电中" : "未充电"
+    }
+
+    private var usbPowerText: String {
+        guard hasReading else { return "—" }
+        return state.usbPower ? "已连接" : "未连接"
+    }
+
+    private var mouseText: String {
+        guard state.receiverConnected else { return "—" }
+        return state.mouseConnected ? "已连接" : "未连接"
     }
 
     private var launchAtLoginBinding: Binding<Bool> {
@@ -47,111 +112,651 @@ struct PopoverView: View {
         )
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
-            Divider()
-            details
-            if let error = state.lastError {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            Divider()
-            controls
-            loginItem
+    private func tint(_ color: Color) -> Color {
+        // Slightly deepen bright tints for contrast on the light surface.
+        if isDark { return color }
+        switch color {
+        case Palette.lime, Palette.limeBright, Palette.limeCore:
+            return Palette.limeDeep
+        default:
+            return color
         }
-        .padding(16)
-        .frame(width: 310)
     }
+
+    var body: some View {
+        ZStack {
+            PopoverBackground()
+            backgroundTint
+            VStack(alignment: .leading, spacing: 10) {
+                header
+                heroCard
+                statusSection
+                deviceSection
+                if let error = state.lastError {
+                    errorBanner(error)
+                }
+                loginItem
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 11)
+            .padding(.bottom, 12)
+        }
+        .frame(width: 340)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .animation(.easeInOut(duration: 0.25), value: state.mouseConnected)
+        .animation(.easeInOut(duration: 0.25), value: state.receiverConnected)
+        .animation(.easeInOut(duration: 0.2), value: state.lastError)
+    }
+
+    private var backgroundTint: some View {
+        ZStack {
+            LinearGradient(
+                colors: isDark
+                    ? [Palette.hex(0x1D1F1C).opacity(0.93), Palette.hex(0x131513).opacity(0.94)]
+                    : [Palette.hex(0xF4F6F1).opacity(0.94), Palette.hex(0xEDF0EB).opacity(0.92)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            RadialGradient(
+                colors: [Palette.lime.opacity(isDark ? 0.055 : 0.045), .clear],
+                center: .init(x: 0.88, y: 0.02),
+                startRadius: 0,
+                endRadius: 190
+            )
+        }
+        .ignoresSafeArea()
+    }
+
+    // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 14) {
-            Image(systemName: displaySymbol)
-                .font(.system(size: 36, weight: .regular))
-                .foregroundStyle(accentColor)
-                .frame(width: 48)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(displayBattery)
-                    .font(.system(size: 30, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(state.hasBatteryReading ? Color.primary : Color.secondary)
-                Text(statusLine)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+        HStack(spacing: 7) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint(Palette.lime))
+            Text("SCYROX")
+                .font(.system(size: 11, weight: .heavy))
+                .tracking(1.4)
+                .foregroundStyle(Color.label(colorScheme, 0.92))
+                .accessibilityLabel("SCYROX 鼠标电量")
+            Spacer(minLength: 4)
+            RefreshButton(isRefreshing: state.isRefreshing, colorScheme: colorScheme) {
+                model.refresh()
             }
+            QuitButton(colorScheme: colorScheme)
+        }
+        .frame(height: 24)
+    }
+
+    // MARK: Hero
+
+    private var heroCard: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Palette.hex(0x202A18), Palette.hex(0x0D110A), Palette.hex(0x090B07)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            GeometryReader { geo in
+                RadialGradient(
+                    colors: [heroAccent.opacity(hasReading ? 0.24 : 0.08), heroAccent.opacity(0)],
+                    center: .init(x: 0.14, y: 0.62),
+                    startRadius: 0,
+                    endRadius: geo.size.width * 0.62
+                )
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            RadialGradient(
+                colors: [Palette.hex(0x2FD6A0).opacity(0.09), .clear],
+                center: .init(x: 0.92, y: 0.0),
+                startRadius: 0,
+                endRadius: 150
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("鼠标电量")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(hasReading ? 0.58 : 0.42))
+                    Spacer(minLength: 8)
+                    StatusPill(text: statusLine, tone: statusTone)
+                }
+                HStack(alignment: .center, spacing: 12) {
+                    BatteryGlyph(
+                        percent: state.battery,
+                        charging: state.charging && hasReading,
+                        active: hasReading
+                    )
+                    Spacer(minLength: 8)
+                    HStack(alignment: .firstTextBaseline, spacing: 1.5) {
+                        Text(batteryNumber)
+                            .font(.system(size: hasReading ? 40 : 34, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                        if hasReading {
+                            Text("%")
+                                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.52))
+                        }
+                    }
+                    .foregroundStyle(hasReading ? Color.white : Color.white.opacity(0.32))
+                    .contentTransitionCompat()
+                    .animation(.easeInOut(duration: 0.3), value: batteryNumber)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.22), Color.white.opacity(0.05), Color.white.opacity(0.03)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+        )
+        .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.14), radius: 10, y: 4)
+    }
+
+    // MARK: Sections
+
+    private var statusSection: some View {
+        sectionCard(title: "状态") {
+            InfoRow(
+                icon: BatteryIcon.symbolName(percent: state.battery, connected: hasReading),
+                tint: tint(batteryRowTint),
+                title: "电池电量",
+                value: hasReading ? "\(state.battery ?? 0)%" : "—",
+                muted: !hasReading
+            )
+            InfoRow(
+                icon: "bolt.fill",
+                tint: tint(hasReading && state.charging ? Palette.lime : Palette.gray),
+                title: "充电状态",
+                value: chargingText,
+                muted: !hasReading
+            )
+            InfoRow(
+                icon: "powerplug.fill",
+                tint: tint(hasReading && state.usbPower ? Palette.blue : Palette.gray),
+                title: "USB 供电",
+                value: usbPowerText,
+                muted: !hasReading || !state.usbPower
+            )
+            InfoRow(
+                icon: "computermouse.fill",
+                tint: tint(state.receiverConnected && state.mouseConnected ? Palette.blue : Palette.gray),
+                title: "鼠标连接",
+                value: mouseText,
+                muted: !state.receiverConnected || !state.mouseConnected
+            )
+            InfoRow(
+                icon: "dot.radiowaves.left.and.right",
+                tint: tint(state.receiverConnected ? Palette.teal : Palette.gray),
+                title: "接收器",
+                value: state.receiverConnected ? "已连接" : "未连接",
+                muted: !state.receiverConnected,
+                showDivider: false
+            )
+        }
+    }
+
+    private var deviceSection: some View {
+        let showsMouseDevice = state.mouseConnected && state.mouseVID != nil && state.mousePID != nil
+        let serial = state.receiverSerial ?? ""
+        let showsSerial = !serial.isEmpty
+        return sectionCard(title: "设备信息") {
+            InfoRow(
+                icon: "clock",
+                tint: tint(Palette.purple),
+                title: "上次更新",
+                value: lastUpdateText,
+                muted: state.lastUpdate == nil,
+                showDivider: showsMouseDevice || showsSerial
+            )
+            if showsMouseDevice, let vid = state.mouseVID, let pid = state.mousePID {
+                InfoRow(
+                    icon: "cpu",
+                    tint: tint(Palette.blue),
+                    title: "鼠标设备",
+                    value: String(format: "0x%04X:0x%04X", vid, pid),
+                    monospaced: true,
+                    showDivider: showsSerial
+                )
+            }
+            if showsSerial {
+                InfoRow(
+                    icon: "barcode",
+                    tint: tint(Palette.teal),
+                    title: "接收器序列号",
+                    value: serial,
+                    monospaced: true,
+                    showDivider: false
+                )
+            }
+        }
+    }
+
+    private func sectionCard<Content: View>(
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .tracking(0.7)
+                .foregroundStyle(Color.label(colorScheme, 0.58))
+                .padding(.leading, 4)
+            VStack(spacing: 0) {
+                content()
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isDark ? Color.white.opacity(0.062) : Color.white.opacity(0.86))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        isDark ? Color.white.opacity(0.085) : Color.black.opacity(0.06),
+                        lineWidth: 0.5
+                    )
+            )
+            .shadow(
+                color: Color.black.opacity(isDark ? 0.22 : 0.055),
+                radius: 6,
+                y: 1.5
+            )
+        }
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Palette.amber)
+            Text(message)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Color.label(colorScheme, 0.82))
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Palette.amber.opacity(isDark ? 0.13 : 0.11))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Palette.amber.opacity(0.25), lineWidth: 0.5)
+        )
     }
 
-    private var details: some View {
-        VStack(spacing: 7) {
-            infoRow("电池电量", displayBattery)
-            infoRow("充电状态", chargingText)
-            infoRow("USB 供电", usbPowerText)
-            infoRow("鼠标连接", state.receiverConnected ? (state.mouseConnected ? "已连接" : "未连接") : "—")
-            infoRow("接收器", state.receiverConnected ? "已连接" : "未连接")
-            infoRow("上次更新", lastUpdateText)
-            if let vid = state.mouseVID, let pid = state.mousePID, state.mouseConnected {
-                infoRow("鼠标设备", String(format: "0x%04X:0x%04X", vid, pid))
-            }
-            if let serial = state.receiverSerial, !serial.isEmpty {
-                infoRow("接收器序列号", serial)
-            }
-        }
-    }
-
-    private var chargingText: String {
-        guard state.hasBatteryReading else { return "—" }
-        return state.charging ? "充电中" : "未充电"
-    }
-
-    private var usbPowerText: String {
-        guard state.hasBatteryReading else { return "—" }
-        return state.usbPower ? "已连接" : "未连接"
-    }
-
-    private func infoRow(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text(title)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .monospacedDigit()
-        }
-        .font(.system(size: 13))
-    }
-
-    private var controls: some View {
-        HStack {
-            Button {
-                model.refresh()
-            } label: {
-                Label("刷新", systemImage: "arrow.clockwise")
-            }
-            .keyboardShortcut("r", modifiers: .command)
-
-            Spacer()
-
-            Button("退出") {
-                NSApp.terminate(nil)
-            }
-            .keyboardShortcut("q", modifiers: .command)
-        }
-        .controlSize(.regular)
-    }
+    // MARK: Login item
 
     private var loginItem: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle("开机自动启动", isOn: launchAtLoginBinding)
-                .font(.system(size: 13))
-                .onAppear {
-                    model.refreshLaunchAtLogin()
-                }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                IconChip(icon: "play.circle", tint: tint(Palette.lime), colorScheme: colorScheme)
+                Text("开机自动启动")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color.label(colorScheme, 0.88))
+                Spacer(minLength: 8)
+                Toggle("", isOn: launchAtLoginBinding)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(Palette.limeDeep)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isDark ? Color.white.opacity(0.062) : Color.white.opacity(0.86))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        isDark ? Color.white.opacity(0.085) : Color.black.opacity(0.06),
+                        lineWidth: 0.5
+                    )
+            )
+            .shadow(color: Color.black.opacity(isDark ? 0.22 : 0.055), radius: 6, y: 1.5)
+
             if let message = model.launchAtLoginMessage {
                 Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Palette.amber)
+                    .padding(.leading, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onAppear {
+            model.refreshLaunchAtLogin()
+        }
+    }
+}
+
+private extension View {
+    /// Numeric transition is macOS 14+; on macOS 13 the surrounding
+    /// `.animation(...)` cross-fades the value instead.
+    @ViewBuilder
+    func contentTransitionCompat() -> some View {
+        if #available(macOS 14.0, *) {
+            self.contentTransition(.numericText())
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - Background material
+
+private struct PopoverBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .popover
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.isEmphasized = false
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+// MARK: - Hero components
+
+private struct StatusPill: View {
+    enum Tone {
+        case connected, charging, low, inactive
+    }
+
+    let text: String
+    let tone: Tone
+
+    private var dotColor: Color {
+        switch tone {
+        case .connected: return Palette.lime
+        case .charging: return Palette.green
+        case .low: return Palette.red
+        case .inactive: return Palette.gray
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 6, height: 6)
+                .shadow(color: dotColor.opacity(tone == .inactive ? 0 : 0.85), radius: 3)
+            Text(text)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(tone == .inactive ? 0.55 : 0.88))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4.5)
+        .background(Capsule().fill(Color.white.opacity(tone == .inactive ? 0.055 : 0.085)))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+        .animation(.easeInOut(duration: 0.25), value: tone)
+        .animation(.easeInOut(duration: 0.2), value: text)
+    }
+}
+
+private struct BatteryGlyph: View {
+    let percent: Int?
+    let charging: Bool
+    let active: Bool
+
+    private var fraction: CGFloat {
+        guard active, let percent else { return 0 }
+        return CGFloat(max(0, min(100, percent))) / 100
+    }
+
+    private var isLow: Bool {
+        active && (percent ?? 100) <= 20
+    }
+
+    private var fillColors: [Color] {
+        if isLow { return [Palette.hex(0xFFA66E), Palette.red] }
+        if charging { return [Palette.hex(0xDEFFA6), Palette.hex(0x74F28A), Palette.hex(0x30D96E)] }
+        return [Palette.limeBright, Palette.lime, Palette.limeCore]
+    }
+
+    private var boltColor: Color {
+        if isLow { return Palette.hex(0xFFC08A) }
+        if charging { return Palette.hex(0x6BF58A) }
+        return Palette.lime
+    }
+
+    var body: some View {
+        HStack(spacing: 3.5) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10.5, style: .continuous)
+                    .fill(Color.black.opacity(0.36))
+
+                GeometryReader { geo in
+                    let inset: CGFloat = 4.5
+                    let usable = max(0, geo.size.width - inset * 2)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: fillColors,
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: usable * fraction, height: geo.size.height - inset * 2)
+                        .offset(x: inset, y: inset)
+                        .opacity(active ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.45), value: fraction)
+                }
+
+                // Soft vertical sheen over the fill.
+                RoundedRectangle(cornerRadius: 10.5, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.16), Color.white.opacity(0), Color.black.opacity(0.12)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .padding(1.4)
+                    .allowsHitTesting(false)
+
+                RoundedRectangle(cornerRadius: 10.5, style: .continuous)
+                    .strokeBorder(
+                        active ? Color.white.opacity(0.34) : Color.white.opacity(0.16),
+                        lineWidth: 2
+                    )
+            }
+            .frame(width: 82, height: 42)
+
+            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                .fill(active ? Color.white.opacity(0.32) : Color.white.opacity(0.15))
+                .frame(width: 4.5, height: 17)
+
+            Image(systemName: "bolt.fill")
+                .font(.system(size: 13, weight: .heavy))
+                .foregroundStyle(boltColor)
+                .shadow(color: boltColor.opacity(0.65), radius: 4)
+                .frame(width: 12, alignment: .leading)
+                .opacity(charging ? 1 : 0)
+                .scaleEffect(charging ? 1 : 0.6)
+                .animation(.easeInOut(duration: 0.25), value: charging)
+        }
+        .frame(height: 42)
+    }
+}
+
+// MARK: - Header buttons
+
+private struct RefreshButton: View {
+    let isRefreshing: Bool
+    let colorScheme: ColorScheme
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isRefreshing)) { context in
+                    let phase = context.date.timeIntervalSinceReferenceDate
+                        .truncatingRemainder(dividingBy: 0.9) / 0.9
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .rotationEffect(.degrees(isRefreshing ? phase * 360 : 0))
+                }
+                .frame(width: 12, height: 12)
+                Text("刷新")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(
+                isRefreshing
+                    ? Color.label(colorScheme, 0.9)
+                    : Color.label(colorScheme, hovering ? 0.92 : 0.66)
+            )
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(hovering || isRefreshing ? 0.085 : 0.04))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .onHover { hovering = $0 }
+        .help("刷新 (⌘R)")
+        .keyboardShortcut("r", modifiers: .command)
+    }
+}
+
+private struct QuitButton: View {
+    let colorScheme: ColorScheme
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            NSApp.terminate(nil)
+        } label: {
+            Image(systemName: "power")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(
+                    hovering
+                        ? Palette.red
+                        : Color.label(colorScheme, 0.58)
+                )
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle()
+                        .fill(
+                            hovering
+                                ? Palette.red.opacity(colorScheme == .dark ? 0.18 : 0.12)
+                                : Color.primary.opacity(0.04)
+                        )
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            hovering ? Palette.red.opacity(0.25) : Color.primary.opacity(0.07),
+                            lineWidth: 0.5
+                        )
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .onHover { hovering = $0 }
+        .help("退出 (⌘Q)")
+        .keyboardShortcut("q", modifiers: .command)
+    }
+}
+
+private struct PressableButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.68 : 1)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+// MARK: - Cards & rows
+
+private struct IconChip: View {
+    let icon: String
+    let tint: Color
+    let colorScheme: ColorScheme
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                .fill(tint.opacity(colorScheme == .dark ? 0.20 : 0.15))
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+        }
+        .frame(width: 22, height: 22)
+    }
+}
+
+private struct InfoRow: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    let value: String
+    var muted: Bool = false
+    var monospaced: Bool = false
+    var showDivider: Bool = true
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var valueFont: Font {
+        if monospaced {
+            return .system(size: 12, weight: .medium, design: .monospaced)
+        }
+        return .system(size: 12.5, weight: .medium)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                IconChip(icon: icon, tint: tint, colorScheme: colorScheme)
+                Text(title)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color.label(colorScheme, 0.58))
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(valueFont)
+                    .monospacedDigit()
+                    .foregroundStyle(
+                        muted
+                            ? Color.label(colorScheme, 0.36)
+                            : Color.label(colorScheme, 0.90)
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    .truncationMode(.middle)
+                    .animation(.easeInOut(duration: 0.2), value: value)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+
+            if showDivider {
+                Rectangle()
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.075 : 0.06))
+                    .frame(height: 0.5)
+                    .padding(.leading, 42)
+                    .padding(.trailing, 10)
             }
         }
     }
