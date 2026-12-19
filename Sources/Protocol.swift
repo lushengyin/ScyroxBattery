@@ -67,7 +67,16 @@ enum Protocol {
 }
 
 /// Parsed reply to command 46 ("device card"). Field offsets mirror `rt()` in
-/// the S-center web app.
+/// the S-center web app (https://gaming.scyrox.net/app.js):
+///
+///     battery: e[4], usbPower: e[5] === 1, charging: e[5] === 1, connected: e[6] === 1
+///
+/// `usbPower` / `charging` are reported by the mouse over its 2.4G link and
+/// are only meaningful while `connected` is true. When the V12L Ultra sits on
+/// the receiver's charging dock, the mouse drops its wireless link (0x2A with
+/// payload 0) and the receiver answers command 46 with an all-zero card, so the
+/// docked charging state is not observable over HID (the official S-center
+/// behaves the same way). See README「底座充电（实测）」.
 struct CardInfo: Equatable {
     let battery: Int
     let usbPower: Bool
@@ -111,6 +120,8 @@ enum ProtocolParser {
             guard (0...100).contains(value) else { return nil }
             return .battery(value)
         case Protocol.notifyPower:
+            // S-center app.js: r[1] === 32 -> usbPower = charging = (r[4] === 1).
+            // Strict equality: only 1 means "USB power present / charging".
             let on = packet[4] == 1
             return .power(usbPower: on, charging: on)
         case Protocol.notifyWireless:
