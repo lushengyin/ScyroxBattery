@@ -4,11 +4,15 @@
 
 没有第三方依赖，纯 Swift + AppKit + SwiftUI，直接编译成 `.app`。
 
+- 当前版本：`v1.0.0`
+- 下载安装包：[Releases](https://github.com/lushengyin/ScyroxBattery/releases/latest)（`ScyroxBattery-1.0.0.dmg`，约 1.5 MB）
+- 状态截图：[见下方「状态截图」](#状态截图)
+
 ## 功能
 
 - **菜单栏实时显示电量**：自绘鼠标形状模板图标（机身液位随电量上升，自动适配浅色/深色菜单栏）+ 百分比（如 `76%`）；确定充电时在鼠标旁显示实心闪电；鼠标未连接或接收器未插入时图标与文字变暗并显示 `—`。
 - **点击状态项弹出面板**（原生材质 + 自适应浅色/深色外观，图标同款近黑 + 酸橙绿主视觉）：
-  - 顶部主卡片：自绘矢量鼠标图标（俯视轮廓、滚轮与按键分割线，机身液位高度表示电量百分比；充电实心闪电 / 推测空心闪电）、圆角大号电量百分比与状态胶囊（已连接 / 充电中 / 鼠标未连接）
+  - 顶部主卡片：自绘矢量鼠标图标（俯视轮廓、滚轮与按键分割线，机身液位高度表示电量百分比；充电实心闪电 / 推测空心闪电）、圆角大号电量百分比与状态胶囊（已连接 / 充电中 / 可能正在充电（推测） / 可能已充满（推测） / 鼠标未连接 / 接收器未连接）
   - 分组信息卡片（状态 / 设备信息）：电池电量、充电状态、USB 供电状态
   - 鼠标连接状态、接收器连接状态
   - 上次更新时间（HH:mm:ss）
@@ -16,7 +20,7 @@
   - **刷新** 按钮（`⌘R`）、**退出** 按钮（`⌘Q`）
   - **开机自动启动** 开关（`SMAppService`，macOS 13+）
 - **实时更新**：
-  - 监听接收器输入报告（Report ID 8）中的电池通知（命令 `0x0E`）、USB 供电/充电通知（`0x20`）、无线连接状态通知（`0x2A`）。
+  - 监听接收器输入报告（Report ID 8）中的电池通知（命令 `0x0E`）、USB 供电/充电通知（命令 `0x20`）、无线连接状态通知（命令 `0x2A`）。
   - 每 30 秒轮询一次设备卡片命令（命令 `46` / `0x2E`，十六进制报文首字节 `0x08` 后跟 `0x2E`）作为兜底；打开面板时也会立即刷新。
 - **底座充电推测（启发式）**：鼠标放在接收器充电座上时会关闭 2.4G 无线链路，协议里没有任何实时充电字段。App 会在「接收器在线 + 鼠标无线断开 + 上次已知电量在 0–99%」时显示明确的推测状态「可能正在充电（推测）」：
   - 面板顶部保留上次电量百分比（标注「上次电量」「60%（上次）」），鼠标机身使用暗色酸橙液位填充、虚线描边空心闪电和虚线边框「推测」胶囊；充电状态行显示「可能正在充电（推测）」，悬停有原因提示（含上次读数的记录时间）。
@@ -26,6 +30,95 @@
   - **上次 100% 的安静状态**：接收器在线、鼠标无线断开且上次电量为 100% 时不显示「可能正在充电（推测）」推测（没有可充的电量），但也不会退回「鼠标未连接 / `—`」，而是显示安静的「可能已充满（推测）」胶囊与「上次电量 100%（上次）」，鼠标图标显示满电但无闪电；真实充电信号（「充电中」）仍然照常优先。
 - **设备热插拔/睡眠唤醒**：通过 `IOHIDManager` 匹配/移除回调感知接收器拔出与重新插入；监听 `NSWorkspace.didWakeNotification`，唤醒后重新枚举并打开接收器；请求连续超时也会自动重新打开 HID 接口。
 - 仅发送只读的"读取设备卡片"命令，**不写入任何配置、不改固件**。
+
+## 安装（从 Releases 下载 DMG）
+
+系统要求：macOS 13 及以上。当前 Release 的 DMG 为 **Apple Silicon（arm64）** 构建；Intel Mac 可按下方「构建」从源码编译（`build.sh` 按本机架构编译）。
+
+1. 打开 [Releases 页面](https://github.com/lushengyin/ScyroxBattery/releases/latest)，下载最新的 `ScyroxBattery-<版本>.dmg`（当前为 `ScyroxBattery-1.0.0.dmg`）。
+2. 双击挂载 DMG，把 `ScyroxBattery.app` 拖到 `Applications` 文件夹（DMG 内含 `Applications` 快捷方式）。
+3. 从「应用程序」启动，菜单栏会出现 SCYROX 鼠标电量状态项。
+
+校验下载的安装包（可选）：
+
+```bash
+# 在同一目录下载 .dmg 和 .dmg.sha256 后执行
+shasum -a 256 -c ScyroxBattery-1.0.0.dmg.sha256
+```
+
+> **关于 Gatekeeper**：应用使用 ad-hoc 签名，未经过 Apple 公证。通过浏览器下载后首次打开可能被系统拦截（提示"无法验证开发者"或"已损坏，应移到废纸篓"）。可右键点击 `ScyroxBattery.app` →「打开」，或在「系统设置 → 隐私与安全性」中点击「仍要打开」；也可以用命令移除隔离属性：
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/ScyroxBattery.app
+> ```
+
+## 状态截图
+
+以下截图均来自 App 自身窗口/状态项的自捕获（或从自捕获图裁切到窗口/状态项本身），**不包含桌面、壁纸、程序坞、其他窗口或无关的菜单栏项目**。部分状态通过演示钩子 `SCYROX_BATTERY_DEMO_STATE=...` 渲染，已在图注中注明。
+
+### 已连接（未充电）
+
+![已连接（未充电）：76%](docs/screenshots/state-connected.png)
+
+菜单栏显示 `76%` + 鼠标液位图标；面板顶部为「已连接 · 未充电」，设备信息显示 VID:PID 与接收器序列号。
+
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=connected` 渲染的 76% 已连接状态（本机真机未读到过 76%，真实读数记录见「实测记录」）。
+
+### 已连接 · 充电中（USB 供电，确定状态）
+
+![已连接 · 充电中（USB 供电）：68%](docs/screenshots/state-charging-demo.png)
+
+状态胶囊与充电状态行显示「充电中」，USB 供电为「已连接」；主视觉为绿色液位 + 实心闪电，菜单栏百分比旁显示实心闪电。该状态由真实充电信号（卡片应答 `byte[5] == 1` 或通知 `0x20`）驱动。
+
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=charging` 渲染的 68% 状态。本机只在接收器充电座上实测过无线充电（协议不上报充电字段）；有线 USB 充电的确定信号仅由协议代码与合成报文单测覆盖，尚未在真机触发，因此这里如实标注为演示状态截图。
+
+### 离线在充电座：「可能正在充电（推测）」（<100%）
+
+![可能正在充电（推测）：70%（上次）](docs/screenshots/state-dock-inferred.png)
+
+鼠标在接收器充电座上（无线链路断开、接收器卡片全 0）时，接收器在线但鼠标无线未连接；面板显示「可能正在充电（推测）」与上次电量「70%（上次）」，主视觉为暗色酸橙液位、虚线空心闪电与虚线「推测」胶囊。菜单栏保留 `70%`（字色变暗）+ 空心闪电。
+
+> 截图说明：真机自捕获（2026-12-19，鼠标在充电座上重启 App 后从持久化记录恢复）。`lastKnownBattery=70` 取自同日 16:57 真机实际观测值，但重启测试时写入的持久化记录为测试种子值（验证后已恢复真机实际的 100% 记录），详见「实测记录」。
+
+### 离线在充电座：「可能已充满（推测）」（100% 上次）
+
+![可能已充满（推测）：100%（上次）](docs/screenshots/state-dock-full.png)
+
+鼠标在充电座上且上次读数为 100% 时，不显示「可能正在充电（推测）」，也不退回 `—`，而是显示安静的「可能已充满（推测）」与「100%（上次）」，主视觉为满电鼠标、无闪电。
+
+> 截图说明：真机自捕获（2026-12-19 19:24，鼠标在充电座时重启 App，从真机实际持久化的 100% 记录恢复）。
+
+### 鼠标未连接（接收器在线）
+
+![鼠标未连接：—](docs/screenshots/state-mouse-disconnected.png)
+
+接收器已连接但鼠标无线未连接（且没有可用的上次电量记录）时，面板显示「鼠标未连接」、电量 `—`，鼠标轮廓变暗；状态行显示接收器「已连接」、鼠标连接「未连接」。
+
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=disconnected` 渲染。
+
+### 接收器未连接
+
+![接收器未连接：—](docs/screenshots/state-receiver-disconnected.png)
+
+接收器被拔出或 HID 设备未打开时，面板状态胶囊显示「接收器未连接」，鼠标连接与接收器均显示「未连接」，电量 `—`；菜单栏图标变暗并显示 `—`。
+
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=receiver-off` 渲染的 App 内容自捕获（浅色）。
+
+### 菜单栏状态项一览（浅色 / 深色）
+
+![菜单栏状态项：已连接 76%、充电中 68%、推测充电 60%、未连接 —，浅色与深色](docs/screenshots/state-menubar.png)
+
+四个菜单栏状态从左到右：已连接（`76%`，实心液位鼠标）、真实充电中（`68%` + 实心闪电）、底座充电推测（`60%` + 空心闪电、字色变暗）、未连接（`—`，图标变暗）。上下两行分别为浅色与深色菜单栏下的模板渲染效果。
+
+> 截图说明：由运行中 App 自捕获的状态项按钮 PNG（`status-item.png`，透明背景）拼合而成，仅包含 SCYROX 自己的状态项与说明文字，不含其他菜单栏图标或桌面内容；数值为演示钩子状态。
+
+### 其他状态：低电量（12%）
+
+![低电量（12%）](docs/screenshots/state-low.png)
+
+电量 ≤ 20% 时液位与电池图标切换为橙红告警色，状态胶囊与充电状态仍为「已连接 · 未充电」。
+
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=low` 渲染。
 
 ## 协议要点（来自 S-center 前端 `protocol.js` / `app.js`，并在真机验证）
 
@@ -59,38 +152,84 @@
   - `IOHIDDeviceSetReport(dev, kIOHIDReportTypeOutput, 8, fullPacket, 64)` 需要传入包含 Report ID 首字节的完整 64 字节（实测传 63 字节不含 ID 不会收到应答）。
   - V12L Ultra 接收器的厂商接口在 IOKit 里主 UsagePage 为 `0x0C`（Consumer）/ Usage `1`，报告端点 64 字节；按 `kIOHIDPrimaryUsagePageKey`（`0x0C` 或 `0xFF00`）+ 厂商 ID（`0x395A` / `0x2FE3`）匹配后，`IOHIDManagerOpen` 返回成功，无需额外权限（不会去打开键盘/鼠标接口）。读取该接口不需要输入监控或辅助功能权限。
 
-## 构建
+## 构建与测试
 
 要求：macOS 13+、Xcode Command Line Tools（`swiftc`）。脚本按当前主机架构编译（Apple Silicon 为 arm64）。
 
+版本号由仓库根目录的 `VERSION` 文件统一管理（当前 `1.0.0`）。`build.sh` 读取它并写入 `Resources/Info.plist` 的 `CFBundleShortVersionString` 与 `CFBundleVersion`，再复制进 `.app`。
+
 ```bash
-./build.sh
+./build.sh        # -> build/ScyroxBattery.app（ad-hoc 签名，版本号来自 VERSION）
+./test.sh         # 协议解析/状态机/持久化自测（不需要连接设备）
 ```
 
-产物：`build/ScyroxBattery.app`（ad-hoc 签名）。`build.sh` 会先清理并重新生成 `.app`，然后执行 `codesign --force --sign -`。
-
-运行协议解析自测（不需要连接设备）：
+运行应用：
 
 ```bash
-./test.sh
-```
-
-## 安装与运行
-
-```bash
-# 方式一：直接在仓库里运行
 open build/ScyroxBattery.app
-
-# 方式二：安装到"应用程序"
-cp -R build/ScyroxBattery.app /Applications/
-open /Applications/ScyroxBattery.app
 ```
 
-- 应用是纯菜单栏应用（`LSUIElement = true`），不会出现在 Dock 中。
-- 菜单栏点击鼠标图标弹出面板；面板内可点"刷新"或"退出"。
-- 首次运行 macOS 可能会询问是否允许应用从"下载"位置运行；本地构建的 ad-hoc 签名应用通常无提示。
+## 打包 DMG
 
-### 开机自动启动
+```bash
+./scripts/make-dmg.sh
+```
+
+脚本会：
+
+1. 运行 `./build.sh`（如已构建可加 `--skip-build` 复用 `build/ScyroxBattery.app`，但会校验包内版本与 `VERSION` 一致）；
+2. 在临时目录放入 `ScyroxBattery.app` 与指向 `/Applications` 的符号链接；
+3. 用 `hdiutil create` 生成压缩 DMG：`dist/ScyroxBattery-<版本>.dmg`（卷名 `ScyroxBattery <版本>`）；
+4. 自动挂载 DMG 校验：应用存在、`Applications` 链接有效、包内版本一致、`codesign --verify --deep --strict` 通过，然后卸载；
+5. 生成并校验 `dist/ScyroxBattery-<版本>.dmg.sha256`。
+
+`dist/` 与 `build/` 均在 `.gitignore` 中，不入库；分发以 GitHub Releases 上的 DMG 为准。
+
+## 版本号与发布新版本
+
+版本号只改一处：`./scripts/release.sh <版本号>`（或 `--bump`）会自动更新 `VERSION` 与 `Resources/Info.plist`，无需手动改两处。
+
+**以后发新版本：直接运行 `./scripts/release.sh <新版本号>`（或 `--bump patch|minor|major`）→ 自动跑测试/构建/打 tag/推送/发布 GitHub Release 并附 DMG。**
+
+```bash
+# 指定版本号（语义化版本 MAJOR.MINOR.PATCH）
+./scripts/release.sh 1.1.0
+
+# 或从当前 VERSION 自动递增
+./scripts/release.sh --bump patch   # 1.0.0 -> 1.0.1
+./scripts/release.sh --bump minor   # 1.0.0 -> 1.1.0
+./scripts/release.sh --bump major   # 1.0.0 -> 2.0.0
+
+# 自定义 Release 说明 / 额外上传附件
+./scripts/release.sh 1.1.0 --notes "修复了 ..."
+./scripts/release.sh 1.1.0 --notes-file RELEASE_NOTES.md
+./scripts/release.sh 1.1.0 --asset dist/source.zip
+```
+
+`scripts/release.sh` 的完整流程与安全检查：
+
+1. 要求已安装并登录 `gh`（`gh auth status`）、已配置 `origin`、**工作区干净**；拒绝低于当前 `VERSION` 的版本号；若本地或远端已存在 `v<版本>` tag 或同名 GitHub Release 则直接报错退出；
+2. 运行 `./test.sh`，测试失败不会改动任何文件；
+3. 写入新的 `VERSION`，由 `./build.sh` 同步 `Resources/Info.plist`，再由 `./scripts/make-dmg.sh` 构建并挂载校验 DMG + SHA256；
+4. 提交版本变更（`Release v<版本>`），推送到远端分支（默认 `main`，可用 `--branch` 或 `RELEASE_BRANCH` 覆盖）；
+5. 创建并推送注解 tag `v<版本>`；
+6. 执行 `gh release create v<版本> dist/ScyroxBattery-<版本>.dmg dist/ScyroxBattery-<版本>.dmg.sha256 [额外附件] --title "ScyroxBattery v<版本>" --notes ... --verify-tag`，自动生成默认 Release 说明（含安装步骤、体积、SHA256 与 README 链接）。
+
+说明：
+
+- 若要发布**当前 VERSION 对应的版本**（例如首次发布，或上一次推送 tag 后创建 Release 失败需要补发），直接运行 `./scripts/release.sh $(cat VERSION)`：版本号不变时不产生新的版本提交，但同样会测试、构建、校验、打 tag 并发布。
+- 若分支推送失败不会留下 tag，可直接重跑；若 tag 推送失败脚本会自动删除本地 tag；若 Release 创建失败，脚本会打印补发命令。
+- 校验已发布的 Release 与附件：
+
+  ```bash
+  gh release view v1.0.0
+  gh release download v1.0.0 --pattern 'ScyroxBattery-1.0.0.dmg*'
+  shasum -a 256 -c ScyroxBattery-1.0.0.dmg.sha256
+  ```
+
+- 当前已发布版本：`v1.0.0` — <https://github.com/lushengyin/ScyroxBattery/releases/tag/v1.0.0>
+
+## 开机自动启动
 
 在面板底部打开"开机自动启动"。它会调用 `SMAppService.mainApp.register()`。建议先把应用放到 `/Applications` 再开启；如果系统提示需要批准，到 **系统设置 → 通用 → 登录项** 中允许。设置失败时面板会显示具体错误信息。
 
@@ -114,30 +253,13 @@ open /Applications/ScyroxBattery.app
 - `kill -USR1 <pid>`：切换弹出面板（便于脚本/截图，不依赖鼠标点击）。
 - `kill -USR2 <pid>`：把当前运行中的应用自身窗口渲染成 PNG，并写出 `state.json` 到 `/tmp/scyrox_battery_snapshot/`（可用环境变量 `SCYROX_BATTERY_SNAPSHOT_DIR` 改目录）。包含 `status-item.png`、`popover-content.png` 及通过 WindowServer 捕获自身窗口的 `capture-status-item.png`、`capture-popover.png`。
 - `SCYROX_BATTERY_APPEARANCE=light|dark`：强制应用浅色/深色外观，便于分别截图验证。
-- `SCYROX_BATTERY_DEMO_STATE=connected|charging|docked|disconnected|low|refreshing|receiver-off`：不依赖真实鼠标，按指定状态渲染面板（`connected` 为 76% 已连接，`docked` / `inferred` 为底座充电推测状态，仅用于预览截图）。
+- `SCYROX_BATTERY_DEMO_STATE=connected|charging|docked|disconnected|low|refreshing|receiver-off`：不依赖真实鼠标，按指定状态渲染面板与菜单栏状态项（`connected` 为 76% 已连接，`charging` 为 68% 充电中，`docked` / `inferred` 为 60% 底座充电推测状态，`receiver-off` 为接收器未连接；仅用于预览截图）。
 
-## 截图证据
+### 自捕获截图说明
 
-- `screenshots/popover-v4.png` / `popover-v4-dark.png`：鼠标形状矢量主视觉（俯视鼠标轮廓 + 滚轮/按键细节，机身液位 = 电量）的已连接 76% 状态（浅色 / 深色，WindowServer 自捕获真实窗口）。
-- `screenshots/popover-v4-charging.png`：确定充电（68%，绿色液位 + 实心闪电）演示状态。
-- `screenshots/popover-v4-docked.png` / `popover-v4-docked-dark.png`：底座充电推测状态（60%，暗色酸橙液位 + 空心闪电 + 虚线光环与「推测」胶囊）。
-- `screenshots/popover-v4-disconnected.png`：鼠标未连接状态（变暗空心鼠标轮廓，百分比 `—`）。
-- `screenshots/popover-v4-low.png`：低电量（12%，橙红液位告警）。
-- `screenshots/menubar-v4.png`：新菜单栏状态项的浅色 / 深色合成预览（已连接 76%、充电中 68%、推测充电 60%、未连接 —；像素来自运行中 App 自捕获的状态项按钮）。
-- `screenshots/menubar-v4-1x-2x.png`：菜单栏模板图标 1× / 2× 渲染检查（含 1× 最近邻放大 4× 的像素视图，确认 16–18pt 下仍清晰可辨）。
-- `screenshots/menubar-crop.png`：旧版菜单栏状态项 `🔋 45%` + 展开面板（保留作对比，从下方 `screenshot.png` 裁切）。
-- `screenshots/screenshot.png`：按状态项与弹窗的真实屏幕坐标合成的全屏截图。
-- `screenshots/popover-v2.png` / `popover-v2-dark.png`：重新设计后的面板（浅色 / 深色，366×516，WindowServer 自捕获真实窗口）。
-- `screenshots/popover-v2-charging.png` / `popover-v2-disconnected.png`：充电中与鼠标未连接状态预览（演示状态渲染）。
-- `screenshots/popover-v3-docked.png` / `popover-v3-docked-dark.png`：底座充电推测状态（浅色 / 深色，`SCYROX_BATTERY_DEMO_STATE=docked` 演示状态自捕获）。
-- `screenshots/status-item-docked.png`：底座充电推测状态的菜单栏状态项（`60%` + 空心闪电 + 变暗字色，自捕获）。
-- `screenshots/popover-v3-docked-live.png`：真机实测截图（2026-12-19 16:57）：鼠标离线后放回充电座，App 记录到上次电量 70%，显示「可能正在充电（推测）」。
-- `screenshots/popover-v5-restart-docked.png`：真机实测（2026-12-19 19:24，鼠标在充电座上、接收器返回全 0 卡片）：重启 App 后从持久化记录恢复并显示「可能正在充电（推测）」与「70%（上次）」。**注意**：该截图中持久化的 `lastKnownBattery=70` 是按协调者批准的兜底方案写入的种子测试值（70% 来自 16:57 真机曾观测到的读数；`lastKnownBatteryAt` 为测试时刻），仅用于验证重启恢复链路；验证后已恢复真机实际持久化的 100% 记录。菜单栏状态项见 `screenshots/menubar-v5-restart-docked.png`。
-- `screenshots/popover-v5-restart-docked-full.png` / `screenshots/menubar-v5-restart-docked-full.png`：真机实测（2026-12-19 19:24，鼠标在充电座上）：重启 App 后从真机实际持久化的 100% 记录恢复，显示安静的「可能已充满（推测）」与「100%（上次）」，菜单栏显示 `100%`（满电鼠标图标、无闪电）。
-- `screenshots/popover.png`：旧版面板截图（保留作对比，672×788，含箭头与圆角）。
-- `screenshots/status-item.png`：运行中的 App 捕获的菜单栏状态项按钮（146×48，@2x）。
-
-> 说明：当前工作 shell 的父进程（Orca Agents）没有"屏幕录制"TCC 权限，系统 `screencapture` 只能拿到桌面壁纸与左侧应用菜单，拿不到其他应用窗口和状态栏项目（Orca Computer Use 的截图也因同一原因失败）。因此 `screenshot.png` 的菜单栏空白区域来自系统 `screencapture`，而状态项和弹窗像素来自运行中的 App 自身通过 WindowServer 捕获的真实窗口（`capture-status-item.png` / `capture-popover.png`），再按 App 报告的真实坐标贴回屏幕截图。原始窗口捕获图也已一并保存。
+- `docs/screenshots/state-*.png` 是 README「状态截图」使用的整理版：面板图裁切到窗口本身（透明圆角，无桌面背景），菜单栏图仅由 App 自捕获的状态项拼合。
+- `screenshots/` 目录保留了历次版本（v2–v5）的自捕获原始图与真机截图（均为 App 自身窗口/状态项，透明或纯色背景），供核对；旧版包含桌面/系统菜单栏的全屏截图已移除。`screenshots/menubar-v4.png` 为浅色/深色菜单栏状态项合成预览，`screenshots/menubar-v4-1x-2x.png` 为菜单栏模板图标 1×/2× 渲染检查（含 1× 最近邻放大 4× 像素视图），`screenshots/status-item-docked.png` 为底座充电推测状态的菜单栏状态项自捕获。
+- 当前工作 shell 的父进程（Orca Agents）没有"屏幕录制"TCC 权限，系统 `screencapture` 拿不到其他应用窗口和状态栏项目；因此所有截图都来自运行中 App 自身通过 WindowServer / 视图渲染的自捕获（`capture-popover.png`、`popover-content.png`、`status-item.png` 等）。
 
 ## 实测记录（本机，2026-12-19）
 
@@ -159,8 +281,8 @@ open /Applications/ScyroxBattery.app
   - 主动通知 `0x0E`/`0x2A` 已在真机捕获并纳入 `./test.sh` 真实报文单测（`0x20` 仍只用合成报文覆盖）。
   - 对照实验：鼠标离开底座后在桌面静置、不移动约 2 分 38 秒（App 每 30 秒轮询一次 card），期间卡片始终保持 `connected=1`、电量 60%，没有收到 `0x2A` 断开通知，也未复现之前"约 1 分钟自动休眠变全 0"（轮询可能让鼠标保持唤醒；休眠设置读取为 60000ms）。因此运行中收到的 `0x2A` 断开通知目前只在放上底座时观测到；但理论上关机/超出范围也可能产生同样的 `0x2A`，所以 App 只把它作为「可能正在充电（推测）」的启发式状态，并在文案、图标和提示里明确标注为推测；真实充电信号、100% 满电、无上次电量、鼠标重连或接收器拔出都会被排除/清除。
   - 真机验证（16:57）：运行中的 `/Applications/ScyroxBattery.app` 在鼠标短暂离开底座再放回后，`state.json` 显示 `mouseConnected=false`、`inferredDockCharging=true`、`lastKnownBattery=70`、`displayBattery=70`、`statusItemTitle="70%"`，面板显示「可能正在充电（推测）」与「70%（上次）」，见 `screenshots/popover-v3-docked-live.png`。
-  - 真机验证（19:24，重启恢复）：鼠标在充电座上（接收器卡片为全 0，`mouseConnected=false`）时重启 `/Applications/ScyroxBattery.app`。真机在 19:21 连接时曾写入 `lastKnownBattery=100`、`lastKnownBatteryAt=2026-12-19T11:22:17Z`；重启后 `state.json` 显示 `receiverConnected=true`、`mouseConnected=false`、`inferredDockCharging=false`、`hasLastKnownFullBattery=true`、`lastKnownBattery=100`、`displayBattery=100`、`isShowingLastKnownBattery=true`、`statusItemTitle="100%"`，面板显示「可能已充满（推测）」与「100%（上次）」，见 `screenshots/popover-v5-restart-docked-full.png`。
-  - 真机验证（19:24，<100% 重启恢复，种子测试值）：将 `UserDefaults` 临时改为协调者批准的种子值（`lastKnownBattery=70`，取自 16:57 真机实际观测；`lastKnownBatteryAt` 为测试时刻）后在鼠标仍位于充电座时重启 App，日志显示 `restored lastKnownBattery=70`，`state.json` 显示 `receiverConnected=true`、`mouseConnected=false`、`inferredDockCharging=true`、`lastKnownBattery=70`、`displayBattery=70`、`isShowingLastKnownBattery=true`、`statusItemTitle="70%"`，面板显示「可能正在充电（推测）」与「70%（上次）」，见 `screenshots/popover-v5-restart-docked.png`。验证后已恢复真机实际持久化的 100% 记录并正常重启，安装的 App 中没有残留种子值。
+  - 真机验证（19:24，重启恢复）：鼠标在充电座上（接收器卡片为全 0，`mouseConnected=false`）时重启 `/Applications/ScyroxBattery.app`。真机在 19:21 连接时曾写入 `lastKnownBattery=100`、`lastKnownBatteryAt=2026-12-19T11:22:17Z`；重启后 `state.json` 显示 `receiverConnected=true`、`mouseConnected=false`、`inferredDockCharging=false`、`hasLastKnownFullBattery=true`、`lastKnownBattery=100`、`displayBattery=100`、`isShowingLastKnownBattery=true`、`statusItemTitle="100%"`，面板显示「可能已充满（推测）」与「100%（上次）」，见 `docs/screenshots/state-dock-full.png`（原图 `screenshots/popover-v5-restart-docked-full.png`）。
+  - 真机验证（19:24，<100% 重启恢复，种子测试值）：将 `UserDefaults` 临时改为协调者批准的种子值（`lastKnownBattery=70`，取自 16:57 真机实际观测；`lastKnownBatteryAt` 为测试时刻）后在鼠标仍位于充电座时重启 App，日志显示 `restored lastKnownBattery=70`，`state.json` 显示 `receiverConnected=true`、`mouseConnected=false`、`inferredDockCharging=true`、`lastKnownBattery=70`、`displayBattery=70`、`isShowingLastKnownBattery=true`、`statusItemTitle="70%"`，面板显示「可能正在充电（推测）」与「70%（上次）」，见 `docs/screenshots/state-dock-inferred.png`（原图 `screenshots/popover-v5-restart-docked.png`）。验证后已恢复真机实际持久化的 100% 记录并正常重启，安装的 App 中没有残留种子值。
   - 持久化实测（19:21）：新版本运行且鼠标在线 100% 时，`defaults read dev.scyroxbattery.menubar` 可见 `lastKnownBattery = 100` 与 `lastKnownBatteryAt`；每次 30 秒轮询到有效读数都会刷新读取时间。`<100` 时鼠标唤醒瞬态 `0x0E`(99) 仍会按原逻辑被当作读数（与单测一致），未新增特殊过滤。
 - 其他 SCYROX 型号共用同一套 S-center 协议（`protocol.js` 中 VID `0x395A` / `0x2FE3`，PID 奇数为鼠标、偶数为接收器），但本应用只在 V12L Ultra 接收器（`0x0008`）上实测过；其他型号的厂商接口 UsagePage 或报告格式若有差异，可能需要调整匹配条件。
 - 面板中"鼠标设备"显示 `0x395A:0x0009` 是设备卡片原样返回的值，和 products.js 里 V12L Ultra 的 `mousePid: 7` 不一致（可能是本机固件/配对上报差异），不影响电量读取。
@@ -169,19 +291,25 @@ open /Applications/ScyroxBattery.app
 
 ```text
 Sources/
-  main.swift              应用入口（NSApplication, accessory）
-  AppDelegate.swift       状态栏项、弹窗、调试信号/自捕获
-  AppModel.swift          SwiftUI ObservableObject、开机自启动（SMAppService）
-  PopoverView.swift       弹出面板界面（含主卡片鼠标液位图标）
-  MenuBarIcon.swift       菜单栏鼠标形状模板图标（矢量绘制，填充=电量，充电闪电）
-  MouseGlyphGeometry.swift 鼠标轮廓/滚轮/闪电矢量路径（面板与菜单栏共用）
-  HIDController.swift     IOHIDManager/IOHIDDevice 枚举、打开、轮询、通知、唤醒/重插
-  DeviceState.swift       状态模型、上次电量持久化（BatteryHistoryStore）与状态行电池图标映射
-  Protocol.swift          64 字节报文构造/校验/解析
-Tests/main.swift       协议解析单元检查
-Resources/Info.plist   应用 Info.plist（LSUIElement）
-build.sh               构建 + ad-hoc 签名 -> build/ScyroxBattery.app
-test.sh                运行协议解析测试
-screenshots/           验证截图
-README.md              本文件
+  main.swift                应用入口（NSApplication, accessory）
+  AppDelegate.swift         状态栏项、弹窗、调试信号/自捕获
+  AppModel.swift            SwiftUI ObservableObject、开机自启动（SMAppService）
+  PopoverView.swift         弹出面板界面（含主卡片鼠标液位图标）
+  MenuBarIcon.swift         菜单栏鼠标形状模板图标（矢量绘制，填充=电量，充电闪电）
+  MouseGlyphGeometry.swift  鼠标轮廓/滚轮/闪电矢量路径（面板与菜单栏共用）
+  HIDController.swift       IOHIDManager/IOHIDDevice 枚举、打开、轮询、通知、唤醒/重插
+  DeviceState.swift         状态模型、上次电量持久化（BatteryHistoryStore）与状态行电池图标映射
+  Protocol.swift            64 字节报文构造/校验/解析
+Tests/main.swift            协议解析 / 状态机 / 持久化自测
+Resources/Info.plist        应用 Info.plist（LSUIElement；版本由 build.sh 从 VERSION 写入）
+Resources/AppIcon.icns      应用图标
+icon/                       图标源文件与生成脚本
+VERSION                     当前版本号（单一来源，当前 1.0.0）
+build.sh                    构建 + ad-hoc 签名 -> build/ScyroxBattery.app
+test.sh                     运行协议/状态机测试
+scripts/make-dmg.sh         构建并打包校验 dist/ScyroxBattery-<版本>.dmg + SHA256
+scripts/release.sh          发版：测试/更新版本/构建 DMG/提交/tag/推送/GitHub Release
+docs/screenshots/           README 状态截图（仅 App 窗口/状态项自捕获）
+screenshots/                历史自捕获原始截图（仅 App 窗口/状态项）
+README.md                   本文件
 ```
