@@ -156,15 +156,17 @@ applyWirelessOff(&inferredByWireless)
 check(inferredByWireless.hasInferredDockCharging, "2A link down + battery<100 infers dock charging")
 check(inferredByWireless.displayBattery == 64, "2A inferred state displays last known battery")
 
-// Battery 100 -> no inference.
+// Battery 100 -> no charging inference, but a quiet "上次 100%" standby state.
 var fullByCard = makeLiveState(battery: 100)
 applyBlankCard(&fullByCard)
 check(fullByCard.lastKnownBattery == 100, "full battery is remembered")
 check(!fullByCard.inferredDockCharging && !fullByCard.hasInferredDockCharging, "link down + battery 100 does not infer charging")
-check(fullByCard.displayBattery == nil, "full disconnected battery has no display percentage")
+check(fullByCard.hasLastKnownFullBattery, "link down + battery 100 shows quiet full standby")
+check(fullByCard.displayBattery == 100 && fullByCard.isShowingLastKnownBattery, "full standby displays last known 100% as last-known")
 var fullByWireless = makeLiveState(battery: 100)
 applyWirelessOff(&fullByWireless)
 check(!fullByWireless.hasInferredDockCharging, "2A link down + battery 100 does not infer charging")
+check(fullByWireless.hasLastKnownFullBattery && fullByWireless.displayBattery == 100, "2A link down + battery 100 keeps quiet last-known 100%")
 
 // Unknown battery (app launched while docked) -> no inference.
 var unknownBattery = DeviceState()
@@ -174,12 +176,15 @@ check(unknownBattery.lastKnownBattery == nil, "launched docked has no last known
 check(!unknownBattery.inferredDockCharging && !unknownBattery.hasInferredDockCharging, "unknown battery never infers charging")
 check(unknownBattery.displayBattery == nil, "unknown battery has no display percentage")
 
-// A battery notification reaching 100 cancels an active inference.
+// A battery notification reaching 100 cancels an active inference and moves to
+// the quiet full-standby display instead of dropping to "—".
 var inferredToFull = makeLiveState(battery: 99)
 applyBlankCard(&inferredToFull)
 check(inferredToFull.hasInferredDockCharging, "99% infers charging")
 inferredToFull.applyBatteryNotification(100)
-check(!inferredToFull.hasInferredDockCharging && inferredToFull.displayBattery == nil, "reported 100% cancels inference")
+check(!inferredToFull.hasInferredDockCharging, "reported 100% cancels charging inference")
+check(inferredToFull.hasLastKnownFullBattery && inferredToFull.displayBattery == 100, "reported 100% shows quiet last-known 100%")
+check(inferredToFull.isShowingLastKnownBattery, "reported 100% is labelled as last known")
 check(inferredToFull.lastKnownBattery == 100, "reported 100% updates last known battery")
 
 // Reconnecting clears the guess immediately.
@@ -225,5 +230,133 @@ receiverLost.resetReceiverSession()
 check(!receiverLost.receiverConnected, "receiver reset disconnects receiver")
 check(!receiverLost.inferredDockCharging && !receiverLost.hasInferredDockCharging, "receiver reset clears inference")
 check(receiverLost.lastKnownBattery == nil && receiverLost.displayBattery == nil, "receiver reset clears last known battery")
+// MARK: - Persisted last-known battery (BatteryHistoryStore + restore)
+
+let suiteName = "dev.scyroxbattery.menubar.tests.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)"
+let testDefaults = UserDefaults(suiteName: suiteName)!
+defer { testDefaults.removePersistentDomain(forName: suiteName) }
+
+let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
+var clockNow = fixedNow
+let store = BatteryHistoryStore(defaults: testDefaults, now: { clockNow })
+
+check(store.load() == nil, "empty history loads nil")
+
+// Write/restore roundtrip across store instances (simulates relaunch).
+let firstReading = fixedNow.addingTimeInterval(-600)
+store.save(battery: 73, at: firstReading)
+let reopenedStore = BatteryHistoryStore(defaults: testDefaults, now: { clockNow })
+let loaded = reopenedStore.load()
+check(loaded == BatteryHistoryStore.Snapshot(battery: 73, readAt: firstReading), "persisted battery roundtrips through UserDefaults")
+check(testDefaults.integer(forKey: BatteryHistoryStore.lastKnownBatteryKey) == 73, "persisted key stores integer battery")
+check((testDefaults.object(forKey: BatteryHistoryStore.lastKnownBatteryAtKey) as? Date) == firstReading, "persisted key stores read date")
+
+// Invalid values are never persisted / loaded.
+store.save(battery: 101, at: fixedNow)
+store.save(battery: -1, at: fixedNow)
+check(store.load()?.battery == 73, "invalid battery values do not overwrite persisted history")
+testDefaults.set(150, forKey: BatteryHistoryStore.lastKnownBatteryKey)
+check(store.load() == nil, "out-of-range persisted battery is ignored on load")
+testDefaults.set(73, forKey: BatteryHistoryStore.lastKnownBatteryKey)
+
+// Updates on every new reading.
+store.save(battery: 0, at: fixedNow)
+check(store.load() == BatteryHistoryStore.Snapshot(battery: 0, readAt: fixedNow), "new reading updates persisted history (0% valid)")
+store.save(battery: 100, at: fixedNow)
+check(store.load() == BatteryHistoryStore.Snapshot(battery: 100, readAt: fixedNow), "new reading updates persisted history (100% valid)")
+
+// Staleness: within 24h is restored, older than 24h is ignored.
+store.save(battery: 64, at: fixedNow.addingTimeInterval(-23 * 3600))
+check(store.load()?.battery == 64, "history within 24h is restored")
+store.save(battery: 64, at: fixedNow.addingTimeInterval(-25 * 3600))
+check(store.load() == nil, "history older than 24h is ignored")
+store.clear()
+check(store.load() == nil, "clear removes persisted history")
+
+// Launch while docked with persisted <100 -> inferred dock charging.
+// Use a past timestamp because DeviceState stamps live readings with Date().
+let persistedDockAt = Date(timeIntervalSince1970: 1_600_000_000)
+store.save(battery: 60, at: persistedDockAt)
+var relaunchedDocked0 = DeviceState()
+relaunchedDocked0.restoreLastKnownBattery(60, at: persistedDockAt)
+check(!relaunchedDocked0.hasInferredDockCharging, "no inference before receiver is connected")
+check(relaunchedDocked0.displayBattery == nil, "no display before receiver is connected")
+relaunchedDocked0.receiverConnected = true
+applyBlankCard(&relaunchedDocked0)
+check(relaunchedDocked0.hasInferredDockCharging, "relaunch while docked restores inferred dock charging")
+check(relaunchedDocked0.displayBattery == 60 && relaunchedDocked0.isShowingLastKnownBattery, "restored inference displays last known battery as last-known")
+check(relaunchedDocked0.lastKnownBatteryAt == persistedDockAt, "restored inference keeps persisted read timestamp")
+var relaunchedConnected = DeviceState()
+relaunchedConnected.receiverConnected = true
+relaunchedConnected.restoreLastKnownBattery(60, at: persistedDockAt)
+check(relaunchedConnected.hasInferredDockCharging, "restore with receiver online immediately infers (<100)")
+check(relaunchedConnected.displayBattery == 60, "restore with receiver online shows last known")
+
+// Launch while docked with persisted 100 -> quiet full standby.
+var relaunchedFull = DeviceState()
+relaunchedFull.receiverConnected = true
+relaunchedFull.restoreLastKnownBattery(100, at: persistedDockAt)
+check(!relaunchedFull.hasInferredDockCharging && !relaunchedFull.inferredDockCharging, "persisted 100 does not infer charging")
+check(relaunchedFull.hasLastKnownFullBattery, "persisted 100 shows quiet full standby")
+check(relaunchedFull.displayBattery == 100 && relaunchedFull.isShowingLastKnownBattery, "persisted 100 displays last-known 100%")
+applyBlankCard(&relaunchedFull)
+check(!relaunchedFull.hasInferredDockCharging && relaunchedFull.hasLastKnownFullBattery, "blank card keeps persisted 100 in quiet standby")
+
+// Real charging signal still wins over restored inference / full standby.
+var restoredCharging = DeviceState()
+restoredCharging.receiverConnected = true
+restoredCharging.restoreLastKnownBattery(60, at: persistedDockAt)
+check(restoredCharging.hasInferredDockCharging, "precondition: restored inference active")
+if case .card(let info)? = ProtocolParser.parse(chargingCard) { restoredCharging.applyCard(info) }
+check(restoredCharging.charging && restoredCharging.usbPower && restoredCharging.isDefinitiveCharging, "real charging card wins over restored inference")
+check(!restoredCharging.hasInferredDockCharging && !restoredCharging.hasLastKnownFullBattery, "real charging clears restored inferred/standby")
+check(restoredCharging.displayBattery == 55 && !restoredCharging.isShowingLastKnownBattery, "real charging shows live battery")
+
+var restoredFullCharging = DeviceState()
+restoredFullCharging.receiverConnected = true
+restoredFullCharging.restoreLastKnownBattery(100, at: persistedDockAt)
+restoredFullCharging.applyPowerNotification(usbPower: true, charging: true)
+check(restoredFullCharging.charging && restoredFullCharging.isDefinitiveCharging, "real 0x20 charging signal applies over persisted 100")
+check(!restoredFullCharging.hasLastKnownFullBattery && !restoredFullCharging.hasInferredDockCharging, "real charging hides quiet full standby")
+
+// Reconnect clears restored inference and updates last-known + timestamp.
+var restoredReconnect = DeviceState()
+restoredReconnect.receiverConnected = true
+restoredReconnect.restoreLastKnownBattery(60, at: persistedDockAt)
+applyBlankCard(&restoredReconnect)
+check(restoredReconnect.hasInferredDockCharging, "precondition: restored inference active before reconnect")
+if case .card(let info)? = ProtocolParser.parse(real55) { restoredReconnect.applyCard(info) }
+check(restoredReconnect.mouseConnected && restoredReconnect.hasBatteryReading, "reconnect card restores live reading after restore")
+check(!restoredReconnect.hasInferredDockCharging && !restoredReconnect.hasLastKnownFullBattery, "reconnect card clears restored inference")
+check(!restoredReconnect.isShowingLastKnownBattery && restoredReconnect.displayBattery == 55, "reconnect shows live battery after restore")
+check(restoredReconnect.lastKnownBattery == 55, "reconnect updates last-known battery")
+check(restoredReconnect.lastKnownBatteryAt.map { $0 > persistedDockAt } ?? false, "reconnect refreshes last-known timestamp")
+
+// Receiver lost never infers even with persisted history.
+var restoredReceiverLost = DeviceState()
+restoredReceiverLost.receiverConnected = true
+restoredReceiverLost.restoreLastKnownBattery(60, at: persistedDockAt)
+check(restoredReceiverLost.hasInferredDockCharging, "precondition: restored inference active")
+restoredReceiverLost.resetReceiverSession()
+check(!restoredReceiverLost.receiverConnected, "receiver reset disconnects receiver after restore")
+check(!restoredReceiverLost.hasInferredDockCharging && !restoredReceiverLost.hasLastKnownFullBattery, "receiver lost clears restored inference/standby")
+check(restoredReceiverLost.displayBattery == nil, "receiver lost shows no percentage")
+var restoredFullLost = DeviceState()
+restoredFullLost.receiverConnected = true
+restoredFullLost.restoreLastKnownBattery(100, at: persistedDockAt)
+restoredFullLost.resetReceiverSession()
+check(!restoredFullLost.hasLastKnownFullBattery && restoredFullLost.displayBattery == nil, "receiver lost clears quiet full standby")
+
+// Truly first-ever launch with no history still stays unknown.
+let emptyDefaults = UserDefaults(suiteName: suiteName + ".empty")!
+defer { emptyDefaults.removePersistentDomain(forName: suiteName + ".empty") }
+let emptyStore = BatteryHistoryStore(defaults: emptyDefaults, now: { fixedNow })
+var firstLaunch = DeviceState()
+firstLaunch.receiverConnected = true
+if let snapshot = emptyStore.load() { firstLaunch.restoreLastKnownBattery(snapshot.battery, at: snapshot.readAt) }
+applyBlankCard(&firstLaunch)
+check(firstLaunch.lastKnownBattery == nil, "first-ever launch has no last known battery")
+check(!firstLaunch.hasInferredDockCharging && !firstLaunch.hasLastKnownFullBattery && firstLaunch.displayBattery == nil, "first-ever launch with no history shows unknown battery")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)

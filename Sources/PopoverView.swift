@@ -48,6 +48,9 @@ struct PopoverView: View {
 
     private var hasReading: Bool { state.hasBatteryReading }
     private var inferred: Bool { state.hasInferredDockCharging }
+    /// Offline with a last known 100%: quiet "可能已充满（推测）" standby.
+    private var fullStandby: Bool { state.hasLastKnownFullBattery }
+    private var showingLastKnown: Bool { state.isShowingLastKnownBattery }
     private var displayBattery: Int? { state.displayBattery }
     private var hasDisplayBattery: Bool { displayBattery != nil }
 
@@ -60,6 +63,7 @@ struct PopoverView: View {
         guard state.receiverConnected else { return "接收器未连接" }
         if state.charging { return "充电中 · USB 供电" }
         if inferred { return "可能正在充电（推测）" }
+        if fullStandby { return "可能已充满（推测）" }
         guard state.mouseConnected else { return "鼠标未连接" }
         if state.usbPower { return "USB 供电" }
         return "已连接 · 未充电"
@@ -69,6 +73,7 @@ struct PopoverView: View {
         guard state.receiverConnected else { return .inactive }
         if state.charging { return .charging }
         if inferred { return .inferred }
+        if fullStandby { return .inactive }
         guard state.mouseConnected else { return .inactive }
         if let value = state.battery, value <= 20 { return .low }
         return .connected
@@ -77,6 +82,7 @@ struct PopoverView: View {
     private var heroAccent: Color {
         if hasReading && state.charging { return Palette.green }
         if inferred { return Palette.lime.opacity(0.62) }
+        if fullStandby { return Palette.lime.opacity(0.45) }
         guard hasReading else { return Palette.gray }
         if let value = state.battery, value <= 20 { return Palette.red }
         return Palette.lime
@@ -89,6 +95,7 @@ struct PopoverView: View {
             return Palette.lime
         }
         if inferred { return Palette.lime }
+        if fullStandby { return Palette.lime.opacity(0.85) }
         return Palette.gray
     }
 
@@ -104,6 +111,7 @@ struct PopoverView: View {
         if state.charging { return "充电中" }
         if hasReading { return "未充电" }
         if inferred { return "可能正在充电（推测）" }
+        if fullStandby { return "可能已充满（推测）" }
         return "—"
     }
 
@@ -112,9 +120,28 @@ struct PopoverView: View {
         return state.isShowingLastKnownBattery ? "\(value)%（上次）" : "\(value)%"
     }
 
+    private var lastKnownRecordedText: String {
+        guard let readAt = state.lastKnownBatteryAt else { return "" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "MM-dd HH:mm"
+        return "，记录于 \(formatter.string(from: readAt))"
+    }
+
     private var inferredChargingHint: String? {
         guard inferred else { return nil }
-        return "鼠标无线已断开且上次电量未满，可能正在接收器充电座充电（推测）"
+        return "鼠标无线已断开且上次电量未满，可能正在接收器充电座充电（推测）\(lastKnownRecordedText)"
+    }
+
+    private var fullStandbyHint: String? {
+        guard fullStandby else { return nil }
+        return "鼠标无线已断开，上次电量为 100%（已满），可能已充满或正在充电座充电（推测）\(lastKnownRecordedText)"
+    }
+
+    private var lastKnownBatteryHelp: String? {
+        if inferred { return "无线断开前的最后一次电量读数，并非实时值\(lastKnownRecordedText)" }
+        if fullStandby { return "无线断开前的最后一次电量读数（已满），并非实时值\(lastKnownRecordedText)" }
+        return nil
     }
 
     private var usbPowerText: String {
@@ -242,9 +269,9 @@ struct PopoverView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text(inferred ? "上次电量" : "鼠标电量")
+                    Text(showingLastKnown ? "上次电量" : "鼠标电量")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(hasDisplayBattery ? (inferred ? 0.52 : 0.58) : 0.42))
+                        .foregroundStyle(.white.opacity(hasDisplayBattery ? (showingLastKnown ? 0.52 : 0.58) : 0.42))
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                     Spacer(minLength: 6)
@@ -260,17 +287,17 @@ struct PopoverView: View {
                     Spacer(minLength: 8)
                     HStack(alignment: .firstTextBaseline, spacing: 1.5) {
                         Text(batteryNumber)
-                            .font(.system(size: hasDisplayBattery ? (inferred ? 36 : 40) : 34, weight: .bold, design: .rounded))
+                            .font(.system(size: hasDisplayBattery ? (showingLastKnown ? 36 : 40) : 34, weight: .bold, design: .rounded))
                             .monospacedDigit()
                         if hasDisplayBattery {
                             Text("%")
                                 .font(.system(size: 18, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white.opacity(inferred ? 0.36 : 0.52))
+                                .foregroundStyle(.white.opacity(showingLastKnown ? 0.36 : 0.52))
                         }
                     }
                     .foregroundStyle(
                         hasDisplayBattery
-                            ? (inferred ? Color.white.opacity(0.74) : Color.white)
+                            ? (showingLastKnown ? Color.white.opacity(0.74) : Color.white)
                             : Color.white.opacity(0.32)
                     )
                     .contentTransitionCompat()
@@ -304,15 +331,15 @@ struct PopoverView: View {
                 title: "电池电量",
                 value: batteryValueText,
                 muted: !hasDisplayBattery,
-                helpText: inferred ? "无线断开前的最后一次电量读数，并非实时值" : nil
+                helpText: lastKnownBatteryHelp
             )
             InfoRow(
                 icon: (hasReading && state.charging) ? "bolt.fill" : (inferred ? "bolt" : "bolt.fill"),
-                tint: tint((hasReading && state.charging) ? Palette.lime : (inferred ? Palette.lime : Palette.gray)),
+                tint: tint((hasReading && state.charging) ? Palette.lime : (inferred ? Palette.lime : (fullStandby ? Palette.lime.opacity(0.85) : Palette.gray))),
                 title: "充电状态",
                 value: chargingText,
-                muted: !(hasReading || inferred),
-                helpText: inferredChargingHint
+                muted: !(hasReading || inferred) && !fullStandby,
+                helpText: inferredChargingHint ?? fullStandbyHint
             )
             InfoRow(
                 icon: "powerplug.fill",

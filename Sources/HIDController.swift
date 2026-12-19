@@ -23,9 +23,11 @@ final class HIDController {
     private var wakeObservers: [NSObjectProtocol] = []
 
     private let debugLogging: Bool
+    private let history: BatteryHistoryStore
 
     private(set) var state = DeviceState() {
         didSet {
+            persistHistoryIfNeeded(previous: oldValue)
             if state != oldValue {
                 onChange?(state)
             }
@@ -33,7 +35,8 @@ final class HIDController {
     }
     var onChange: ((DeviceState) -> Void)?
 
-    init() {
+    init(history: BatteryHistoryStore = BatteryHistoryStore()) {
+        self.history = history
         debugLogging = ProcessInfo.processInfo.environment["SCYROX_BATTERY_DEBUG"] == "1"
         manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
 
@@ -65,6 +68,7 @@ final class HIDController {
         let result = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         log("IOHIDManagerOpen -> \(result)")
 
+        restorePersistedHistory()
         startPollTimer()
         registerSystemNotifications()
     }
@@ -305,6 +309,9 @@ final class HIDController {
         state.receiverPID = pid
         state.receiverSerial = serial
         state.lastError = nil
+        // Re-hydrate the last valid reading from disk so launching or
+        // reconnecting while the mouse is already docked can still infer.
+        restorePersistedHistory()
 
         requestCardInfo(force: true)
         return true
@@ -434,6 +441,25 @@ final class HIDController {
 
         state.isRefreshing = false
         state.applyCard(info)
+    }
+
+    // MARK: - Persisted battery history
+
+    /// Save every new validated battery reading so it survives relaunches.
+    /// A nil reading (receiver reset / wake) leaves the stored history intact.
+    private func persistHistoryIfNeeded(previous: DeviceState) {
+        guard let battery = state.lastKnownBattery,
+              let readAt = state.lastKnownBatteryAt,
+              battery != previous.lastKnownBattery || readAt != previous.lastKnownBatteryAt
+        else { return }
+        history.save(battery: battery, at: readAt)
+        log("persisted lastKnownBattery=\(battery) at \(ISO8601DateFormatter().string(from: readAt))")
+    }
+
+    private func restorePersistedHistory() {
+        guard let snapshot = history.load() else { return }
+        state.restoreLastKnownBattery(snapshot.battery, at: snapshot.readAt)
+        log("restored lastKnownBattery=\(snapshot.battery) at \(ISO8601DateFormatter().string(from: snapshot.readAt))")
     }
 
     // MARK: - Helpers

@@ -98,7 +98,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         info["charging"] = state.charging
         info["usbPower"] = state.usbPower
         info["inferredDockCharging"] = state.hasInferredDockCharging
+        info["hasLastKnownFullBattery"] = state.hasLastKnownFullBattery
         info["lastKnownBattery"] = state.lastKnownBattery ?? NSNull()
+        if let lastKnownBatteryAt = state.lastKnownBatteryAt {
+            info["lastKnownBatteryAt"] = ISO8601DateFormatter().string(from: lastKnownBatteryAt)
+        } else {
+            info["lastKnownBatteryAt"] = NSNull()
+        }
         info["displayBattery"] = state.displayBattery ?? NSNull()
         info["isShowingLastKnownBattery"] = state.isShowingLastKnownBattery
         info["receiverPID"] = state.receiverPID ?? NSNull()
@@ -212,7 +218,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let state = model.state
         let liveReading = state.hasBatteryReading
         let inferred = state.hasInferredDockCharging
-        let showsPercent = liveReading || inferred
+        let fullStandby = state.hasLastKnownFullBattery
+        let showsPercent = liveReading || inferred || fullStandby
         let percent = state.displayBattery
         let charging = liveReading && state.charging
 
@@ -237,6 +244,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if inferred {
             button.toolTip = "SCYROX 鼠标可能正在充电（推测，上次电量 \(titleText)；无线已断开且电量未满）"
             button.setAccessibilityLabel("SCYROX 鼠标可能正在充电，上次电量 \(titleText)")
+            return
+        }
+        if fullStandby {
+            button.toolTip = "SCYROX 鼠标未连接 · 上次电量 \(titleText)（可能已充满，推测）"
+            button.setAccessibilityLabel("SCYROX 鼠标未连接，上次电量 \(titleText)，可能已充满")
             return
         }
         if liveReading {

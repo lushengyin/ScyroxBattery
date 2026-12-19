@@ -17,8 +17,12 @@ struct DeviceState: Equatable {
 
     /// Last valid battery percentage observed while the mouse was online.
     /// Kept across a wireless link drop so the UI can show a guessed
-    /// dock-charging state; cleared when the receiver session ends.
+    /// dock-charging state; persisted to `UserDefaults` by `HIDController` so
+    /// a relaunch while the mouse is already docked still has a last reading.
     var lastKnownBattery: Int? = nil
+    /// When `lastKnownBattery` was read from the device (or restored from the
+    /// persisted history). Used for the staleness policy and shown in the UI.
+    var lastKnownBatteryAt: Date? = nil
     /// Heuristic latch for "mouse is probably charging on the receiver dock":
     /// the receiver is up, the mouse's wireless link is down, and the last
     /// known battery was below 100. The mouse turns off its 2.4G radio while
@@ -48,17 +52,35 @@ struct DeviceState: Equatable {
             && (lastKnownBattery.map { (0...99).contains($0) } ?? false)
     }
 
+    /// Receiver online, mouse offline, and the last known battery is 100%:
+    /// there is nothing left to charge, so the inference below is deliberately
+    /// suppressed, but the last reading is still shown quietly as "上次 100%"
+    /// instead of dropping to "鼠标未连接 / —".
+    var hasLastKnownFullBattery: Bool {
+        receiverConnected
+            && !mouseConnected
+            && !charging
+            && !hasInferredDockCharging
+            && lastKnownBattery == 100
+    }
+
+    /// True when a stale last-known reading (inferred dock charging or the
+    /// full-battery standby state) should be displayed.
+    var showsLastKnownBattery: Bool {
+        hasInferredDockCharging || hasLastKnownFullBattery
+    }
+
     /// Percentage shown in the UI: the live reading when online, otherwise the
-    /// last known reading while the inferred dock-charging guess is active.
+    /// last known reading while an inferred/standby state is active.
     var displayBattery: Int? {
         if hasBatteryReading { return battery }
-        if hasInferredDockCharging { return lastKnownBattery }
+        if showsLastKnownBattery { return lastKnownBattery }
         return nil
     }
 
     /// The displayed percentage is a stale last-known value, not a live reading.
     var isShowingLastKnownBattery: Bool {
-        !hasBatteryReading && hasInferredDockCharging
+        !hasBatteryReading && showsLastKnownBattery
     }
 
     /// Definitive charging from the mouse, independent of the inference.
@@ -78,6 +100,7 @@ extension DeviceState {
             if (0...100).contains(info.battery) {
                 battery = info.battery
                 lastKnownBattery = info.battery
+                lastKnownBatteryAt = Date()
             } else {
                 battery = nil
             }
@@ -103,6 +126,7 @@ extension DeviceState {
         guard (0...100).contains(value) else { return }
         battery = value
         lastKnownBattery = value
+        lastKnownBatteryAt = Date()
         if !mouseConnected && !charging && inferredDockCharging {
             inferredDockCharging = (0...99).contains(value)
         }
@@ -148,9 +172,23 @@ extension DeviceState {
         inferredDockCharging = receiverConnected && canInfer
     }
 
+    /// Restore the persisted last-known battery reading (read on a previous
+    /// launch). Recomputes the dock-charging guess from the restored value so
+    /// an app relaunched while the mouse is already on the dock still shows
+    /// the inferred state.
+    mutating func restoreLastKnownBattery(_ value: Int, at readAt: Date) {
+        guard (0...100).contains(value) else { return }
+        lastKnownBattery = value
+        lastKnownBatteryAt = readAt
+        if receiverConnected && !mouseConnected {
+            inferredDockCharging = (0...99).contains(value)
+        }
+    }
+
     /// Drop all per-session mouse/receiver state, including the last known
     /// battery and inferred charging flag. Callers may set receiver identity
-    /// and error fields afterwards.
+    /// and error fields afterwards. The persisted history in `UserDefaults`
+    /// is intentionally not touched here.
     mutating func resetReceiverSession() {
         receiverConnected = false
         mouseConnected = false
@@ -161,8 +199,71 @@ extension DeviceState {
         mousePID = nil
         mouseSerial = nil
         lastKnownBattery = nil
+        lastKnownBatteryAt = nil
         inferredDockCharging = false
         isRefreshing = false
+    }
+}
+
+// MARK: - Persisted last-known battery history
+
+/// Stores the last valid battery reading (0...100) and the time it was read in
+/// `UserDefaults` so the inferred dock-charging state survives app restarts.
+/// A reading older than `maxAge` (24 hours) is ignored on load: a day-old
+/// percentage should not be presented as a meaningful "上次电量".
+struct BatteryHistoryStore {
+    static let defaultSuiteName = "dev.scyroxbattery.menubar"
+    static let lastKnownBatteryKey = "lastKnownBattery"
+    static let lastKnownBatteryAtKey = "lastKnownBatteryAt"
+    /// Readings older than this are ignored on load.
+    static let maxAge: TimeInterval = 24 * 60 * 60
+
+    struct Snapshot: Equatable {
+        let battery: Int
+        let readAt: Date
+    }
+
+    private let defaults: UserDefaults
+    private let now: () -> Date
+
+    init(
+        defaults: UserDefaults? = nil,
+        now: @escaping () -> Date = Date.init
+    ) {
+        if let defaults {
+            self.defaults = defaults
+        } else if Bundle.main.bundleIdentifier == Self.defaultSuiteName {
+            // The app's standard defaults already live in the bundle-id domain
+            // (dev.scyroxbattery.menubar); passing that id as a suite name is
+            // rejected by Foundation with a warning.
+            self.defaults = .standard
+        } else {
+            self.defaults = UserDefaults(suiteName: Self.defaultSuiteName) ?? .standard
+        }
+        self.now = now
+    }
+
+    /// Load the persisted reading, ignoring invalid values and stale entries
+    /// older than `maxAge`.
+    func load() -> Snapshot? {
+        guard let battery = defaults.object(forKey: Self.lastKnownBatteryKey) as? Int,
+              (0...100).contains(battery),
+              let readAt = defaults.object(forKey: Self.lastKnownBatteryAtKey) as? Date
+        else { return nil }
+        guard now().timeIntervalSince(readAt) <= Self.maxAge else { return nil }
+        return Snapshot(battery: battery, readAt: readAt)
+    }
+
+    /// Persist a validated battery reading. Invalid values are ignored.
+    func save(battery: Int, at readAt: Date = Date()) {
+        guard (0...100).contains(battery) else { return }
+        defaults.set(battery, forKey: Self.lastKnownBatteryKey)
+        defaults.set(readAt, forKey: Self.lastKnownBatteryAtKey)
+    }
+
+    func clear() {
+        defaults.removeObject(forKey: Self.lastKnownBatteryKey)
+        defaults.removeObject(forKey: Self.lastKnownBatteryAtKey)
     }
 }
 
