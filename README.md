@@ -18,6 +18,10 @@
 - **实时更新**：
   - 监听接收器输入报告（Report ID 8）中的电池通知（命令 `0x0E`）、USB 供电/充电通知（`0x20`）、无线连接状态通知（`0x2A`）。
   - 每 30 秒轮询一次设备卡片命令（命令 `46` / `0x2E`，十六进制报文首字节 `0x08` 后跟 `0x2E`）作为兜底；打开面板时也会立即刷新。
+- **底座充电推测（启发式）**：鼠标放在接收器充电座上时会关闭 2.4G 无线链路，协议里没有任何实时充电字段。App 会在「接收器在线 + 鼠标无线断开 + 上次已知电量在 0–99%」时显示明确的推测状态「可能正在充电（推测）」：
+  - 面板顶部保留上次电量百分比（标注「上次电量」「60%（上次）」），使用暗色酸橙填充、虚线描边空心闪电和虚线边框「推测」胶囊；充电状态行显示「可能正在充电（推测）」，悬停有原因提示。
+  - 菜单栏保留百分比（字色变暗）并显示空心闪电（区别于真实充电的实心闪电）；提示为「可能正在充电（推测…）」。
+  - 真实充电信号（卡片 `byte[5] == 1` 或通知 `0x20`）始终优先，显示确定的「充电中」；上次电量为 100% 或没有上次电量（例如 App 启动时鼠标已在底座上）则不推测，维持「鼠标未连接」/`—`；鼠标重连、真实充电或接收器拔出会立即清除推测状态。
 - **设备热插拔/睡眠唤醒**：通过 `IOHIDManager` 匹配/移除回调感知接收器拔出与重新插入；监听 `NSWorkspace.didWakeNotification`，唤醒后重新枚举并打开接收器；请求连续超时也会自动重新打开 HID 接口。
 - 仅发送只读的"读取设备卡片"命令，**不写入任何配置、不改固件**。
 
@@ -108,7 +112,7 @@ open /Applications/ScyroxBattery.app
 - `kill -USR1 <pid>`：切换弹出面板（便于脚本/截图，不依赖鼠标点击）。
 - `kill -USR2 <pid>`：把当前运行中的应用自身窗口渲染成 PNG，并写出 `state.json` 到 `/tmp/scyrox_battery_snapshot/`（可用环境变量 `SCYROX_BATTERY_SNAPSHOT_DIR` 改目录）。包含 `status-item.png`、`popover-content.png` 及通过 WindowServer 捕获自身窗口的 `capture-status-item.png`、`capture-popover.png`。
 - `SCYROX_BATTERY_APPEARANCE=light|dark`：强制应用浅色/深色外观，便于分别截图验证。
-- `SCYROX_BATTERY_DEMO_STATE=charging|disconnected|low|refreshing|receiver-off`：不依赖真实鼠标，按指定状态渲染面板（仅用于预览截图）。
+- `SCYROX_BATTERY_DEMO_STATE=charging|docked|disconnected|low|refreshing|receiver-off`：不依赖真实鼠标，按指定状态渲染面板（`docked` / `inferred` 为底座充电推测状态，仅用于预览截图）。
 
 ## 截图证据
 
@@ -116,6 +120,9 @@ open /Applications/ScyroxBattery.app
 - `screenshots/screenshot.png`：按状态项与弹窗的真实屏幕坐标合成的全屏截图。
 - `screenshots/popover-v2.png` / `popover-v2-dark.png`：重新设计后的面板（浅色 / 深色，366×516，WindowServer 自捕获真实窗口）。
 - `screenshots/popover-v2-charging.png` / `popover-v2-disconnected.png`：充电中与鼠标未连接状态预览（演示状态渲染）。
+- `screenshots/popover-v3-docked.png` / `popover-v3-docked-dark.png`：底座充电推测状态（浅色 / 深色，`SCYROX_BATTERY_DEMO_STATE=docked` 演示状态自捕获）。
+- `screenshots/status-item-docked.png`：底座充电推测状态的菜单栏状态项（`60%` + 空心闪电 + 变暗字色，自捕获）。
+- `screenshots/popover-v3-docked-live.png`：真机实测截图（2026-12-19 16:57）：鼠标离线后放回充电座，App 记录到上次电量 70%，显示「可能正在充电（推测）」。
 - `screenshots/popover.png`：旧版面板截图（保留作对比，672×788，含箭头与圆角）。
 - `screenshots/status-item.png`：运行中的 App 捕获的菜单栏状态项按钮（146×48，@2x）。
 
@@ -139,7 +146,8 @@ open /Applications/ScyroxBattery.app
   - 有线 USB 充电（USB 线接鼠标或接收器）下的 `byte[5] == 1` / `0x20` 通知未在真机触发（仅由网站代码与合成报文单测覆盖）；
   - 接收器物理拔出/重插与系统睡眠/唤醒未实际执行，对应代码路径已实现（`IOHIDManager` 匹配/移除回调、`didWakeNotification`、超时重开、扫描 `IOHIDManagerCopyDevices`）；
   - 主动通知 `0x0E`/`0x2A` 已在真机捕获并纳入 `./test.sh` 真实报文单测（`0x20` 仍只用合成报文覆盖）。
-  - 对照实验：鼠标离开底座后在桌面静置、不移动约 2 分 38 秒（App 每 30 秒轮询一次 card），期间卡片始终保持 `connected=1`、电量 60%，没有收到 `0x2A` 断开通知，也未复现之前"约 1 分钟自动休眠变全 0"（轮询可能让鼠标保持唤醒；休眠设置读取为 60000ms）。因此运行中收到的 `0x2A` 断开通知目前只在放上底座时观测到；但理论上关机/超出范围也可能产生同样的 `0x2A`，把它直接等同于"充电中"只是一个不可靠的启发式推断，本次未在 App 中启用。
+  - 对照实验：鼠标离开底座后在桌面静置、不移动约 2 分 38 秒（App 每 30 秒轮询一次 card），期间卡片始终保持 `connected=1`、电量 60%，没有收到 `0x2A` 断开通知，也未复现之前"约 1 分钟自动休眠变全 0"（轮询可能让鼠标保持唤醒；休眠设置读取为 60000ms）。因此运行中收到的 `0x2A` 断开通知目前只在放上底座时观测到；但理论上关机/超出范围也可能产生同样的 `0x2A`，所以 App 只把它作为「可能正在充电（推测）」的启发式状态，并在文案、图标和提示里明确标注为推测；真实充电信号、100% 满电、无上次电量、鼠标重连或接收器拔出都会被排除/清除。
+  - 真机验证（16:57）：运行中的 `/Applications/ScyroxBattery.app` 在鼠标短暂离开底座再放回后，`state.json` 显示 `mouseConnected=false`、`inferredDockCharging=true`、`lastKnownBattery=70`、`displayBattery=70`、`statusItemTitle="70%"`，面板显示「可能正在充电（推测）」与「70%（上次）」，见 `screenshots/popover-v3-docked-live.png`。
 - 其他 SCYROX 型号共用同一套 S-center 协议（`protocol.js` 中 VID `0x395A` / `0x2FE3`，PID 奇数为鼠标、偶数为接收器），但本应用只在 V12L Ultra 接收器（`0x0008`）上实测过；其他型号的厂商接口 UsagePage 或报告格式若有差异，可能需要调整匹配条件。
 - 面板中"鼠标设备"显示 `0x395A:0x0009` 是设备卡片原样返回的值，和 products.js 里 V12L Ultra 的 `mousePid: 7` 不一致（可能是本机固件/配对上报差异），不影响电量读取。
 

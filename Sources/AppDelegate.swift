@@ -94,6 +94,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         info["battery"] = state.battery ?? NSNull()
         info["charging"] = state.charging
         info["usbPower"] = state.usbPower
+        info["inferredDockCharging"] = state.hasInferredDockCharging
+        info["lastKnownBattery"] = state.lastKnownBattery ?? NSNull()
+        info["displayBattery"] = state.displayBattery ?? NSNull()
+        info["isShowingLastKnownBattery"] = state.isShowingLastKnownBattery
         info["receiverPID"] = state.receiverPID ?? NSNull()
         info["receiverSerial"] = state.receiverSerial ?? NSNull()
         info["mouseVID"] = state.mouseVID ?? NSNull()
@@ -203,21 +207,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateMenuBar() {
         guard let button = statusItem.button else { return }
         let state = model.state
-        let active = state.hasBatteryReading
-        let charging = active && state.charging
+        let liveReading = state.hasBatteryReading
+        let inferred = state.hasInferredDockCharging
+        let showsPercent = liveReading || inferred
+        let percent = state.displayBattery
+        let charging = liveReading && state.charging
 
-        let symbol = BatteryIcon.symbolName(percent: state.battery, connected: active)
-        button.image = makeMenuBarImage(symbolName: symbol, charging: charging, active: active)
+        let symbol = BatteryIcon.symbolName(percent: percent, connected: showsPercent)
+        button.image = makeMenuBarImage(
+            symbolName: symbol,
+            charging: charging,
+            inferredCharging: inferred,
+            active: showsPercent
+        )
 
-        let titleText = active ? "\(state.battery ?? 0)%" : "—"
-        let color: NSColor = active ? .labelColor : .secondaryLabelColor
+        let titleText = showsPercent ? "\(percent ?? 0)%" : "—"
+        let color: NSColor = liveReading ? .labelColor : .secondaryLabelColor
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         button.attributedTitle = NSAttributedString(
             string: titleText,
             attributes: [.font: font, .foregroundColor: color]
         )
 
-        if active {
+        if inferred {
+            button.toolTip = "SCYROX 鼠标可能正在充电（推测，上次电量 \(titleText)；无线已断开且电量未满）"
+            button.setAccessibilityLabel("SCYROX 鼠标可能正在充电，上次电量 \(titleText)")
+            return
+        }
+        if liveReading {
             let suffix = charging ? "充电中" : "未充电"
             button.toolTip = "SCYROX 鼠标电量 \(titleText) · \(suffix)"
         } else if state.receiverConnected {
@@ -228,9 +245,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.setAccessibilityLabel("SCYROX 鼠标电量 \(titleText)")
     }
 
-    /// Draws the battery glyph (plus a small bolt when charging) into a
-    /// template image. Dimmed when no reading is available.
-    private func makeMenuBarImage(symbolName: String, charging: Bool, active: Bool) -> NSImage? {
+    /// Draws the battery glyph (plus a bolt when charging) into a template
+    /// image. Definitive charging uses a solid bolt; the inferred dock-charging
+    /// guess uses an outlined bolt and a slightly dimmed glyph. Dimmed further
+    /// when no percentage is available.
+    private func makeMenuBarImage(
+        symbolName: String,
+        charging: Bool,
+        inferredCharging: Bool,
+        active: Bool
+    ) -> NSImage? {
         let batteryConfig = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
         guard let battery = NSImage(systemSymbolName: symbolName, accessibilityDescription: "电池")?
             .withSymbolConfiguration(batteryConfig) else {
@@ -241,6 +265,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if charging {
             let boltConfig = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .bold)
             bolt = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "充电")?
+                .withSymbolConfiguration(boltConfig)
+        } else if inferredCharging {
+            let boltConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .medium)
+            bolt = NSImage(systemSymbolName: "bolt", accessibilityDescription: "可能正在充电（推测）")?
                 .withSymbolConfiguration(boltConfig)
         }
 
@@ -272,12 +300,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             image = NSImage(size: canvasSize)
         }
         image.lockFocus()
-        let alpha: CGFloat = active ? 1.0 : 0.4
+        let batteryAlpha: CGFloat = active ? (inferredCharging ? 0.78 : 1.0) : 0.4
+        let boltAlpha: CGFloat = active ? (inferredCharging ? 0.86 : 1.0) : 0.4
         battery.draw(
             at: NSPoint(x: 0, y: (canvasSize.height - battery.size.height) / 2),
             from: .zero,
             operation: .sourceOver,
-            fraction: alpha
+            fraction: batteryAlpha
         )
         if let bolt {
             bolt.draw(
@@ -287,7 +316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ),
                 from: .zero,
                 operation: .sourceOver,
-                fraction: alpha
+                fraction: boltAlpha
             )
         }
         image.unlockFocus()

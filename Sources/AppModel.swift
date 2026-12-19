@@ -8,7 +8,7 @@ final class AppModel: ObservableObject {
     @Published var launchAtLoginMessage: String?
 
     let hid: HIDController
-    /// Debug/verification hook: `SCYROX_BATTERY_DEMO_STATE=charging|disconnected|low|refreshing`
+    /// Debug/verification hook: `SCYROX_BATTERY_DEMO_STATE=charging|docked|disconnected|low|refreshing|receiver-off`
     /// renders a fixed state without a mouse attached (used for preview screenshots).
     private let demoStateName: String?
 
@@ -40,6 +40,12 @@ final class AppModel: ObservableObject {
             state.usbPower = true
             state.mouseVID = 0x395A
             state.mousePID = 0x0009
+        case "docked", "inferred":
+            // Inferred dock charging: wireless link down, last known battery
+            // below 100, real charging signal unavailable.
+            state.mouseConnected = false
+            state.lastKnownBattery = 60
+            state.inferredDockCharging = true
         case "disconnected":
             state.mouseConnected = false
         case "low":

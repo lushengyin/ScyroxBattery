@@ -145,12 +145,7 @@ final class HIDController {
         pendingRequestID = nil
         consecutiveTimeouts = 0
         closeDevice()
-        state.receiverConnected = false
-        state.mouseConnected = false
-        state.battery = nil
-        state.charging = false
-        state.usbPower = false
-        state.isRefreshing = false
+        state.resetReceiverSession()
         state.lastError = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             self?.rescanAndOpen(retriesLeft: 4)
@@ -206,18 +201,10 @@ final class HIDController {
         log(String(format: "removed pid=0x%04X", pid))
         guard isCurrentDevice(dev) else { return }
         closeDevice()
-        state.receiverConnected = false
-        state.mouseConnected = false
-        state.battery = nil
-        state.charging = false
-        state.usbPower = false
+        state.resetReceiverSession()
         state.receiverPID = nil
         state.receiverSerial = nil
-        state.mouseVID = nil
-        state.mousePID = nil
-        state.mouseSerial = nil
         state.lastError = nil
-        state.isRefreshing = false
     }
 
     private func isVendorInterface(_ dev: IOHIDDevice) -> Bool {
@@ -287,14 +274,9 @@ final class HIDController {
         log(String(format: "IOHIDDeviceOpen vid=0x%04X pid=%@ -> %d",
                    vid ?? -1, pid.map { String(format: "0x%04X", $0) } ?? "?", openResult))
         guard openResult == kIOReturnSuccess else {
-            state.receiverConnected = false
-            state.mouseConnected = false
-            state.battery = nil
-            state.charging = false
-            state.usbPower = false
+            state.resetReceiverSession()
             state.receiverPID = nil
             state.receiverSerial = nil
-            state.isRefreshing = false
             state.lastError = "无法打开接收器 HID 接口（错误 \(openResult)）"
             return false
         }
@@ -318,18 +300,11 @@ final class HIDController {
         )
 
         consecutiveTimeouts = 0
+        state.resetReceiverSession()
         state.receiverConnected = true
         state.receiverPID = pid
         state.receiverSerial = serial
-        state.mouseConnected = false
-        state.battery = nil
-        state.charging = false
-        state.usbPower = false
-        state.mouseVID = nil
-        state.mousePID = nil
-        state.mouseSerial = nil
         state.lastError = nil
-        state.isRefreshing = false
 
         requestCardInfo(force: true)
         return true
@@ -390,11 +365,7 @@ final class HIDController {
                 // The interface may have gone stale (sleep / re-plug); reopen it.
                 self.log("reopening stale HID interface")
                 self.closeDevice()
-                self.state.receiverConnected = false
-                self.state.mouseConnected = false
-                self.state.battery = nil
-                self.state.charging = false
-                self.state.usbPower = false
+                self.state.resetReceiverSession()
                 self.consecutiveTimeouts = 0
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                     self?.rescanAndOpen()
@@ -443,28 +414,14 @@ final class HIDController {
         case .card(let info):
             completeCardRequest(info)
         case .battery(let value):
-            state.battery = value
-            state.lastUpdate = Date()
-            state.lastError = nil
+            state.applyBatteryNotification(value)
         case .power(let usbPower, let charging):
-            state.usbPower = usbPower
-            state.charging = charging
-            state.lastUpdate = Date()
+            state.applyPowerNotification(usbPower: usbPower, charging: charging)
         case .wireless(let connected):
             let wasConnected = state.mouseConnected
-            state.mouseConnected = connected
-            state.lastUpdate = Date()
-            if connected {
-                if !wasConnected {
-                    requestCardInfo(force: true)
-                }
-            } else {
-                state.battery = nil
-                state.charging = false
-                state.usbPower = false
-                state.mouseVID = nil
-                state.mousePID = nil
-                state.mouseSerial = nil
+            state.applyWirelessNotification(connected: connected)
+            if connected && !wasConnected {
+                requestCardInfo(force: true)
             }
         }
     }
@@ -476,20 +433,7 @@ final class HIDController {
         consecutiveTimeouts = 0
 
         state.isRefreshing = false
-        state.mouseConnected = info.connected
-        state.charging = info.connected && info.charging
-        state.usbPower = info.connected && info.usbPower
-        state.battery = (info.connected && (0...100).contains(info.battery)) ? info.battery : nil
-        if info.connected && (info.mouseVID != 0 || info.mousePID != 0) {
-            state.mouseVID = info.mouseVID
-            state.mousePID = info.mousePID
-        } else {
-            state.mouseVID = nil
-            state.mousePID = nil
-        }
-        state.mouseSerial = (info.connected && !info.serial.isEmpty) ? info.serial : nil
-        state.lastUpdate = Date()
-        state.lastError = nil
+        state.applyCard(info)
     }
 
     // MARK: - Helpers

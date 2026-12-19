@@ -47,39 +47,49 @@ struct PopoverView: View {
     private var isDark: Bool { colorScheme == .dark }
 
     private var hasReading: Bool { state.hasBatteryReading }
+    private var inferred: Bool { state.hasInferredDockCharging }
+    private var displayBattery: Int? { state.displayBattery }
+    private var hasDisplayBattery: Bool { displayBattery != nil }
 
     private var batteryNumber: String {
-        guard hasReading, let value = state.battery else { return "—" }
+        guard let value = displayBattery else { return "—" }
         return "\(value)"
     }
 
     private var statusLine: String {
         guard state.receiverConnected else { return "接收器未连接" }
-        guard state.mouseConnected else { return "鼠标未连接" }
         if state.charging { return "充电中 · USB 供电" }
+        if inferred { return "可能正在充电（推测）" }
+        guard state.mouseConnected else { return "鼠标未连接" }
         if state.usbPower { return "USB 供电" }
         return "已连接 · 未充电"
     }
 
     private var statusTone: StatusPill.Tone {
-        guard state.receiverConnected, state.mouseConnected else { return .inactive }
+        guard state.receiverConnected else { return .inactive }
         if state.charging { return .charging }
+        if inferred { return .inferred }
+        guard state.mouseConnected else { return .inactive }
         if let value = state.battery, value <= 20 { return .low }
         return .connected
     }
 
     private var heroAccent: Color {
+        if hasReading && state.charging { return Palette.green }
+        if inferred { return Palette.lime.opacity(0.62) }
         guard hasReading else { return Palette.gray }
-        if state.charging { return Palette.green }
         if let value = state.battery, value <= 20 { return Palette.red }
         return Palette.lime
     }
 
     private var batteryRowTint: Color {
-        guard hasReading else { return Palette.gray }
-        if state.charging { return Palette.green }
-        if let value = state.battery, value <= 20 { return Palette.red }
-        return Palette.lime
+        if hasReading {
+            if state.charging { return Palette.green }
+            if let value = state.battery, value <= 20 { return Palette.red }
+            return Palette.lime
+        }
+        if inferred { return Palette.lime }
+        return Palette.gray
     }
 
     private var lastUpdateText: String {
@@ -91,8 +101,20 @@ struct PopoverView: View {
     }
 
     private var chargingText: String {
-        guard hasReading else { return "—" }
-        return state.charging ? "充电中" : "未充电"
+        if state.charging { return "充电中" }
+        if hasReading { return "未充电" }
+        if inferred { return "可能正在充电（推测）" }
+        return "—"
+    }
+
+    private var batteryValueText: String {
+        guard let value = displayBattery else { return "—" }
+        return state.isShowingLastKnownBattery ? "\(value)%（上次）" : "\(value)%"
+    }
+
+    private var inferredChargingHint: String? {
+        guard inferred else { return nil }
+        return "鼠标无线已断开且上次电量未满，可能正在接收器充电座充电（推测）"
     }
 
     private var usbPowerText: String {
@@ -144,6 +166,7 @@ struct PopoverView: View {
         .frame(width: 340)
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .animation(.easeInOut(duration: 0.25), value: state.mouseConnected)
+        .animation(.easeInOut(duration: 0.25), value: state.inferredDockCharging)
         .animation(.easeInOut(duration: 0.25), value: state.receiverConnected)
         .animation(.easeInOut(duration: 0.2), value: state.lastError)
     }
@@ -202,7 +225,7 @@ struct PopoverView: View {
                 )
             GeometryReader { geo in
                 RadialGradient(
-                    colors: [heroAccent.opacity(hasReading ? 0.24 : 0.08), heroAccent.opacity(0)],
+                    colors: [heroAccent.opacity(hasReading ? 0.24 : (inferred ? 0.14 : 0.08)), heroAccent.opacity(0)],
                     center: .init(x: 0.14, y: 0.62),
                     startRadius: 0,
                     endRadius: geo.size.width * 0.62
@@ -219,30 +242,37 @@ struct PopoverView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text("鼠标电量")
+                    Text(inferred ? "上次电量" : "鼠标电量")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(hasReading ? 0.58 : 0.42))
-                    Spacer(minLength: 8)
+                        .foregroundStyle(.white.opacity(hasDisplayBattery ? (inferred ? 0.52 : 0.58) : 0.42))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 6)
                     StatusPill(text: statusLine, tone: statusTone)
                 }
                 HStack(alignment: .center, spacing: 12) {
                     BatteryGlyph(
-                        percent: state.battery,
+                        percent: displayBattery,
                         charging: state.charging && hasReading,
-                        active: hasReading
+                        inferredCharging: inferred,
+                        active: hasDisplayBattery
                     )
                     Spacer(minLength: 8)
                     HStack(alignment: .firstTextBaseline, spacing: 1.5) {
                         Text(batteryNumber)
-                            .font(.system(size: hasReading ? 40 : 34, weight: .bold, design: .rounded))
+                            .font(.system(size: hasDisplayBattery ? (inferred ? 36 : 40) : 34, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                        if hasReading {
+                        if hasDisplayBattery {
                             Text("%")
                                 .font(.system(size: 18, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.52))
+                                .foregroundStyle(.white.opacity(inferred ? 0.36 : 0.52))
                         }
                     }
-                    .foregroundStyle(hasReading ? Color.white : Color.white.opacity(0.32))
+                    .foregroundStyle(
+                        hasDisplayBattery
+                            ? (inferred ? Color.white.opacity(0.74) : Color.white)
+                            : Color.white.opacity(0.32)
+                    )
                     .contentTransitionCompat()
                     .animation(.easeInOut(duration: 0.3), value: batteryNumber)
                 }
@@ -269,18 +299,20 @@ struct PopoverView: View {
     private var statusSection: some View {
         sectionCard(title: "状态") {
             InfoRow(
-                icon: BatteryIcon.symbolName(percent: state.battery, connected: hasReading),
+                icon: BatteryIcon.symbolName(percent: displayBattery, connected: hasDisplayBattery),
                 tint: tint(batteryRowTint),
                 title: "电池电量",
-                value: hasReading ? "\(state.battery ?? 0)%" : "—",
-                muted: !hasReading
+                value: batteryValueText,
+                muted: !hasDisplayBattery,
+                helpText: inferred ? "无线断开前的最后一次电量读数，并非实时值" : nil
             )
             InfoRow(
-                icon: "bolt.fill",
-                tint: tint(hasReading && state.charging ? Palette.lime : Palette.gray),
+                icon: (hasReading && state.charging) ? "bolt.fill" : (inferred ? "bolt" : "bolt.fill"),
+                tint: tint((hasReading && state.charging) ? Palette.lime : (inferred ? Palette.lime : Palette.gray)),
                 title: "充电状态",
                 value: chargingText,
-                muted: !hasReading
+                muted: !(hasReading || inferred),
+                helpText: inferredChargingHint
             )
             InfoRow(
                 icon: "powerplug.fill",
@@ -454,6 +486,15 @@ private extension View {
             self
         }
     }
+
+    @ViewBuilder
+    func optionalHelp(_ text: String?) -> some View {
+        if let text, !text.isEmpty {
+            self.help(text)
+        } else {
+            self
+        }
+    }
 }
 
 // MARK: - Background material
@@ -475,7 +516,7 @@ private struct PopoverBackground: NSViewRepresentable {
 
 private struct StatusPill: View {
     enum Tone {
-        case connected, charging, low, inactive
+        case connected, charging, inferred, low, inactive
     }
 
     let text: String
@@ -485,8 +526,17 @@ private struct StatusPill: View {
         switch tone {
         case .connected: return Palette.lime
         case .charging: return Palette.green
+        case .inferred: return Palette.lime.opacity(0.78)
         case .low: return Palette.red
         case .inactive: return Palette.gray
+        }
+    }
+
+    private var textOpacity: Double {
+        switch tone {
+        case .inactive: return 0.55
+        case .inferred: return 0.80
+        default: return 0.88
         }
     }
 
@@ -498,13 +548,19 @@ private struct StatusPill: View {
                 .shadow(color: dotColor.opacity(tone == .inactive ? 0 : 0.85), radius: 3)
             Text(text)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(tone == .inactive ? 0.55 : 0.88))
+                .foregroundStyle(.white.opacity(textOpacity))
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 4.5)
-        .background(Capsule().fill(Color.white.opacity(tone == .inactive ? 0.055 : 0.085)))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+        .background(Capsule().fill(Color.white.opacity(tone == .inactive ? 0.055 : (tone == .inferred ? 0.06 : 0.085))))
+        .overlay(
+            Capsule().strokeBorder(
+                tone == .inferred ? Palette.lime.opacity(0.36) : Color.white.opacity(0.10),
+                style: StrokeStyle(lineWidth: 0.6, dash: tone == .inferred ? [3, 2.5] : [])
+            )
+        )
         .animation(.easeInOut(duration: 0.25), value: tone)
         .animation(.easeInOut(duration: 0.2), value: text)
     }
@@ -513,6 +569,7 @@ private struct StatusPill: View {
 private struct BatteryGlyph: View {
     let percent: Int?
     let charging: Bool
+    var inferredCharging: Bool = false
     let active: Bool
 
     private var fraction: CGFloat {
@@ -521,10 +578,14 @@ private struct BatteryGlyph: View {
     }
 
     private var isLow: Bool {
-        active && (percent ?? 100) <= 20
+        active && !inferredCharging && (percent ?? 100) <= 20
     }
 
     private var fillColors: [Color] {
+        if inferredCharging {
+            // Muted lime: a guess, not the definitive green charging fill.
+            return [Palette.limeBright.opacity(0.62), Palette.lime.opacity(0.62), Palette.limeCore.opacity(0.56)]
+        }
         if isLow { return [Palette.hex(0xFFA66E), Palette.red] }
         if charging { return [Palette.hex(0xDEFFA6), Palette.hex(0x74F28A), Palette.hex(0x30D96E)] }
         return [Palette.limeBright, Palette.lime, Palette.limeCore]
@@ -583,14 +644,33 @@ private struct BatteryGlyph: View {
                 .fill(active ? Color.white.opacity(0.32) : Color.white.opacity(0.15))
                 .frame(width: 4.5, height: 17)
 
-            Image(systemName: "bolt.fill")
-                .font(.system(size: 13, weight: .heavy))
-                .foregroundStyle(boltColor)
-                .shadow(color: boltColor.opacity(0.65), radius: 4)
-                .frame(width: 12, alignment: .leading)
-                .opacity(charging ? 1 : 0)
-                .scaleEffect(charging ? 1 : 0.6)
-                .animation(.easeInOut(duration: 0.25), value: charging)
+            ZStack {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 13, weight: .heavy))
+                    .foregroundStyle(boltColor)
+                    .shadow(color: boltColor.opacity(0.65), radius: 4)
+                    .opacity(charging ? 1 : 0)
+                    .scaleEffect(charging ? 1 : 0.6)
+
+                // Outline bolt + dashed halo mark the dock-charging guess as
+                // distinct from the solid bolt used for definitive charging.
+                Image(systemName: "bolt")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.lime.opacity(0.86))
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                Palette.lime.opacity(0.30),
+                                style: StrokeStyle(lineWidth: 0.7, dash: [2.2, 2.2])
+                            )
+                            .frame(width: 17.5, height: 17.5)
+                    )
+                    .opacity(inferredCharging ? 1 : 0)
+                    .scaleEffect(inferredCharging ? 1 : 0.7)
+            }
+            .frame(width: 12, height: 20, alignment: .leading)
+            .animation(.easeInOut(duration: 0.25), value: charging)
+            .animation(.easeInOut(duration: 0.25), value: inferredCharging)
         }
         .frame(height: 42)
     }
@@ -718,6 +798,7 @@ private struct InfoRow: View {
     var muted: Bool = false
     var monospaced: Bool = false
     var showDivider: Bool = true
+    var helpText: String? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     private var valueFont: Font {
@@ -750,6 +831,7 @@ private struct InfoRow: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 28)
+            .optionalHelp(helpText)
 
             if showDivider {
                 Rectangle()
