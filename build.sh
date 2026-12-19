@@ -25,10 +25,7 @@ swiftc \
     -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
 cp Resources/Info.plist "$APP_BUNDLE/Contents/Info.plist"
-if [ -f Resources/AppIcon.icns ]; then
-    cp Resources/AppIcon.icns "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-    /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true
-fi
+cp Resources/AppIcon.icns "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
 echo "==> Signing (ad-hoc)"
 codesign --force --sign - --identifier "dev.scyroxbattery.menubar" "$APP_BUNDLE"
