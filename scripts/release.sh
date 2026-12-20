@@ -5,13 +5,21 @@ set -euo pipefail
 #   tests -> (bump VERSION + Info.plist) -> build -> DMG + SHA256 -> commit ->
 #   tag v<version> -> push branch/tag -> GitHub Release with DMG attached.
 #
+# The release notes start with a 「更新内容」 section read from CHANGELOG.md
+# (a `## [<version>] - YYYY-MM-DD` section is required; the run is refused
+# if it is missing), followed by download/install/SHA256 info and a
+# collapsible commit list.
+#
 # Usage:
 #   ./scripts/release.sh <version> [options]
 #   ./scripts/release.sh --bump <patch|minor|major> [options]
 #
 # Options:
-#   --notes <text>        Release notes (Markdown). Defaults to generated notes.
-#   --notes-file <path>   Read release notes from a file.
+#   --notes <text>        Extra release notes (Markdown) appended under 「补充说明」.
+#   --notes-file <path>   Read extra release notes from a file, appended under 「补充说明」.
+#   --dry-run             Print the generated release notes for the target version and exit
+#                         without testing, building, tagging, or publishing
+#                         (alias: --print-notes).
 #   --asset <path>        Extra asset to upload to the release (repeatable).
 #   --branch <name>       Branch/ref to push to origin (default: $RELEASE_BRANCH or main).
 #   -h, --help            Show this help.
@@ -19,22 +27,111 @@ set -euo pipefail
 # Examples:
 #   ./scripts/release.sh 1.1.0
 #   ./scripts/release.sh --bump patch --notes "修复 ..."
+#   ./scripts/release.sh 1.2.0 --dry-run
 #   ./scripts/release.sh 1.2.0 --notes-file RELEASE_NOTES.md --asset dist/src.zip
 #
 # Requires a clean git tree, an `origin` remote, and an authenticated `gh` CLI.
-# Refuses to continue if the version is lower than VERSION, or if tag/release
-# v<version> already exists.
+# Refuses to continue if the version is lower than VERSION, if tag/release
+# v<version> already exists, or if CHANGELOG.md has no section for the version.
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 usage() {
-    sed -n '4,26p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR < 4 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
 }
 
 die() {
     echo "error: $*" >&2
     exit 1
+}
+
+CHANGELOG_FILE="CHANGELOG.md"
+
+# Print the body of the `## [<version>]` section from CHANGELOG.md, trimmed of
+# leading/trailing blank lines. Stops at the next `## ` heading or link-ref list.
+changelog_section() {
+    local version="$1" file="$2"
+    awk -v ver="$version" '
+        BEGIN {
+            gsub(/\./, "\\.", ver)
+            heading = "^## \\[" ver "\\]([[:space:]]|$)"
+            n = 0
+        }
+        $0 ~ heading { in_section = 1; next }
+        in_section && /^## / { exit }
+        in_section && /^\[[^]]+\]:/ { exit }
+        in_section {
+            if (n == 0 && $0 ~ /^[[:space:]]*$/) next
+            lines[++n] = $0
+        }
+        END {
+            while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+            for (i = 1; i <= n; i++) print lines[i]
+        }
+    ' "$file"
+}
+
+previous_tag_for() {
+    local tag="$1"
+    if git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
+        git describe --tags --abbrev=0 --match 'v[0-9]*' "${tag}^" 2>/dev/null || true
+    else
+        git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true
+    fi
+}
+
+build_commit_details() {
+    local tag="$1"
+    local prev_tag ref range label commits count
+    prev_tag="$(previous_tag_for "$tag")"
+    if git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
+        ref="$tag"
+    else
+        ref="HEAD"
+    fi
+    if [[ -n "$prev_tag" ]]; then
+        range="$prev_tag..$ref"
+        label="$prev_tag..$tag"
+    else
+        range="$ref"
+        label="$tag 全部提交"
+    fi
+    commits="$(git log --no-decorate --format='- `%h` %s' "$range" 2>/dev/null || true)"
+    [[ -n "$commits" ]] || return 0
+    count="$(printf '%s\n' "$commits" | wc -l | tr -d '[:space:]')"
+    printf '<details>\n<summary>提交记录（%s，%s 个提交）</summary>\n\n%s\n\n</details>\n' \
+        "$label" "$count" "$commits"
+}
+
+build_release_notes() {
+    local version="$1" dmg_name="$2" dmg_size="$3" sha256="$4"
+    local repo_slug="$5" changelog_body="$6" extra_notes="$7"
+    local tag="v$version" commit_details
+    printf '## 更新内容\n\n%s\n\n---\n\n## ScyroxBattery %s\n\n' "$changelog_body" "$tag"
+    printf '下载 `%s`（也可从 Releases 页面直接下载），打开 DMG 后把 `ScyroxBattery.app` 拖入 `Applications` 即可安装。\n\n' "$dmg_name"
+    printf -- '- 系统要求：macOS 13+\n'
+    printf -- '- 安装包：`%s`（%s）\n' "$dmg_name" "$dmg_size"
+    printf -- '- SHA256：`%s`\n\n' "$sha256"
+    printf '校验安装包：`shasum -a 256 -c %s.sha256`\n\n' "$dmg_name"
+    printf '完整功能说明、状态截图与已知限制见 [README](https://github.com/%s#readme)。\n' "$repo_slug"
+    if [[ -n "$extra_notes" ]]; then
+        printf '\n## 补充说明\n\n%s\n' "$extra_notes"
+    fi
+    commit_details="$(build_commit_details "$tag")"
+    if [[ -n "$commit_details" ]]; then
+        printf '\n%s\n' "$commit_details"
+    fi
+}
+
+resolve_repo_slug() {
+    local slug url
+    slug="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)"
+    if [[ -z "$slug" ]]; then
+        url="$(git remote get-url origin 2>/dev/null || true)"
+        slug="$(printf '%s' "$url" | sed -E 's#^git@[^:]+:##; s#^https?://[^/]+/##; s#\.git$##')"
+    fi
+    printf '%s' "$slug"
 }
 
 VERSION_ARG=""
@@ -43,6 +140,7 @@ NOTES_TEXT=""
 NOTES_FILE=""
 BRANCH="${RELEASE_BRANCH:-main}"
 EXTRA_ASSETS=()
+DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -60,6 +158,10 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 ]] || die "--notes-file requires a path"
             NOTES_FILE="$2"
             shift 2
+            ;;
+        --dry-run|--print-notes)
+            DRY_RUN=1
+            shift
             ;;
         --asset)
             [[ $# -ge 2 ]] || die "--asset requires a path"
@@ -100,10 +202,7 @@ if [[ -n "$NOTES_TEXT" && -n "$NOTES_FILE" ]]; then
 fi
 
 command -v git >/dev/null 2>&1 || die "git not found"
-command -v gh >/dev/null 2>&1 || die "gh CLI not found (https://cli.github.com/)"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not inside a git repository"
-git remote get-url origin >/dev/null 2>&1 || die "git remote 'origin' is not configured"
-gh auth status >/dev/null 2>&1 || die "gh is not authenticated; run 'gh auth login' first"
 
 if [[ ! -f VERSION ]]; then
     die "VERSION file not found"
@@ -134,13 +233,54 @@ IFS=. read -r cur_major cur_minor cur_patch <<< "$CURRENT_VERSION"
 IFS=. read -r new_major new_minor new_patch <<< "$VERSION"
 cur_num=$((10#$cur_major * 1000000 + 10#$cur_minor * 1000 + 10#$cur_patch))
 new_num=$((10#$new_major * 1000000 + 10#$new_minor * 1000 + 10#$new_patch))
-if (( new_num < cur_num )); then
+if (( new_num < cur_num && ! DRY_RUN )); then
     die "version $VERSION is lower than current VERSION $CURRENT_VERSION"
 fi
 
 if [[ -n "$NOTES_FILE" && ! -f "$NOTES_FILE" ]]; then
     die "notes file not found: $NOTES_FILE"
 fi
+
+[[ -f "$CHANGELOG_FILE" ]] || die "CHANGELOG.md not found at repository root"
+CHANGELOG_BODY="$(changelog_section "$VERSION" "$CHANGELOG_FILE")"
+if [[ -z "$CHANGELOG_BODY" ]]; then
+    die "CHANGELOG.md has no non-empty '## [$VERSION] - YYYY-MM-DD' section; add the update content to CHANGELOG.md before releasing $VERSION"
+fi
+
+EXTRA_NOTES=""
+if [[ -n "$NOTES_FILE" ]]; then
+    EXTRA_NOTES="$(cat "$NOTES_FILE")"
+elif [[ -n "$NOTES_TEXT" ]]; then
+    EXTRA_NOTES="$NOTES_TEXT"
+fi
+
+if (( DRY_RUN )); then
+    DMG_NAME="ScyroxBattery-$VERSION.dmg"
+    DMG_PATH="dist/$DMG_NAME"
+    SHA_PATH="$DMG_PATH.sha256"
+    if [[ -f "$DMG_PATH" ]]; then
+        DMG_SIZE="$(du -h "$DMG_PATH" | awk '{print $1}')"
+    else
+        DMG_SIZE="构建后生成"
+        echo "note: $DMG_PATH not found; using a placeholder for the DMG size" >&2
+    fi
+    if [[ -f "$SHA_PATH" ]]; then
+        SHA256="$(awk '{print $1}' "$SHA_PATH")"
+    else
+        SHA256="构建后生成"
+        echo "note: $SHA_PATH not found; using a placeholder for SHA256" >&2
+    fi
+    REPO_SLUG="$(resolve_repo_slug)"
+    [[ -n "$REPO_SLUG" ]] || REPO_SLUG="<owner>/<repo>"
+    build_release_notes "$VERSION" "$DMG_NAME" "$DMG_SIZE" "$SHA256" \
+        "$REPO_SLUG" "$CHANGELOG_BODY" "$EXTRA_NOTES"
+    exit 0
+fi
+
+command -v gh >/dev/null 2>&1 || die "gh CLI not found (https://cli.github.com/)"
+git remote get-url origin >/dev/null 2>&1 || die "git remote 'origin' is not configured"
+gh auth status >/dev/null 2>&1 || die "gh is not authenticated; run 'gh auth login' first"
+
 if [[ ${#EXTRA_ASSETS[@]} -gt 0 ]]; then
     for asset in "${EXTRA_ASSETS[@]}"; do
         [[ -f "$asset" ]] || die "extra asset not found: $asset"
@@ -226,26 +366,11 @@ if ! git push origin "refs/tags/$TAG"; then
     die "failed to push tag $TAG; removed local tag so you can re-run"
 fi
 
-if [[ -n "$NOTES_FILE" ]]; then
-    RELEASE_NOTES="$(cat "$NOTES_FILE")"
-elif [[ -n "$NOTES_TEXT" ]]; then
-    RELEASE_NOTES="$NOTES_TEXT"
-else
-    RELEASE_NOTES="$(cat <<EOF
-## ScyroxBattery $TAG
-
-下载 \`$DMG_NAME\`（也可从 Releases 页面直接下载），打开 DMG 后把 \`ScyroxBattery.app\` 拖入 \`Applications\` 即可安装。
-
-- 系统要求：macOS 13+
-- 安装包：\`$DMG_NAME\`（$DMG_SIZE）
-- SHA256：\`$SHA256\`
-
-校验安装包：\`shasum -a 256 -c $DMG_NAME.sha256\`
-
-完整功能说明、状态截图与已知限制见 [README](https://github.com/$REPO_SLUG#readme)。
-EOF
-)"
-fi
+RELEASE_NOTES="$(build_release_notes "$VERSION" "$DMG_NAME" "$DMG_SIZE" "$SHA256" \
+    "$REPO_SLUG" "$CHANGELOG_BODY" "$EXTRA_NOTES")"
+NOTES_TMP="$(mktemp)"
+trap 'rm -f "$NOTES_TMP"' EXIT
+printf '%s\n' "$RELEASE_NOTES" > "$NOTES_TMP"
 
 ASSETS=("$DMG_PATH" "$SHA_PATH")
 if [[ ${#EXTRA_ASSETS[@]} -gt 0 ]]; then
@@ -258,7 +383,7 @@ echo "==> Creating GitHub Release $TAG in $REPO_SLUG"
 if ! gh release create "$TAG" "${ASSETS[@]}" \
     --repo "$REPO_SLUG" \
     --title "ScyroxBattery $TAG" \
-    --notes "$RELEASE_NOTES" \
+    --notes-file "$NOTES_TMP" \
     --verify-tag; then
     echo "error: branch and tag $TAG were pushed, but creating the GitHub Release failed." >&2
     echo "Find and fix the cause, then finish manually with:" >&2

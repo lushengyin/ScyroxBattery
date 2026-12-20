@@ -195,9 +195,18 @@ open build/ScyroxBattery.app
 
 版本号只改一处：`./scripts/release.sh <版本号>`（或 `--bump`）会自动更新 `VERSION` 与 `Resources/Info.plist`，无需手动改两处。
 
-**以后发新版本：直接运行 `./scripts/release.sh <新版本号>`（或 `--bump patch|minor|major`）→ 自动跑测试/构建/打 tag/推送/发布 GitHub Release 并附 DMG。**
+**发版前必须先更新 [`CHANGELOG.md`](CHANGELOG.md)**：在文件顶部新增目标版本的小节，标题固定为 `## [<版本号>] - YYYY-MM-DD`（如 `## [1.2.0] - 2026-12-21`），下面用「新增 / 变更 / 修复」列出本次面向用户的更新内容。`scripts/release.sh` 会把该小节放到 GitHub Release 说明最开头的「更新内容」中；如果 `CHANGELOG.md` 缺少目标版本的小节（或内容为空），脚本会直接报错退出，不会发版。
+
+**以后发新版本：先在 `CHANGELOG.md` 写好新版本小节并提交，再直接运行 `./scripts/release.sh <新版本号>`（或 `--bump patch|minor|major`）→ 自动跑测试/构建/打 tag/推送/发布 GitHub Release 并附 DMG。**
 
 ```bash
+# 1. 编辑 CHANGELOG.md，顶部新增：
+#    ## [1.2.0] - 2026-12-21
+#    ### 新增
+#    - ...
+# 2. 预览生成好的 Release 说明（不测试/构建/打 tag/发布，允许工作区有未提交改动）
+./scripts/release.sh 1.2.0 --dry-run
+
 # 指定版本号（语义化版本 MAJOR.MINOR.PATCH）
 ./scripts/release.sh 1.1.0
 
@@ -206,23 +215,31 @@ open build/ScyroxBattery.app
 ./scripts/release.sh --bump minor   # 1.0.0 -> 1.1.0
 ./scripts/release.sh --bump major   # 1.0.0 -> 2.0.0
 
-# 自定义 Release 说明 / 额外上传附件
+# 附加 Release 说明（追加在「补充说明」小节，不会替换自动生成的更新内容/下载信息）/ 额外上传附件
 ./scripts/release.sh 1.1.0 --notes "修复了 ..."
 ./scripts/release.sh 1.1.0 --notes-file RELEASE_NOTES.md
 ./scripts/release.sh 1.1.0 --asset dist/source.zip
 ```
 
+生成的 Release 说明结构：
+
+1. `## 更新内容`：从 `CHANGELOG.md` 读取的目标版本小节正文（必填）；
+2. `## ScyroxBattery v<版本>`：下载方式、系统要求、安装包体积、SHA256、校验命令与 README 链接；
+3. `## 补充说明`：仅当传入 `--notes` / `--notes-file` 时追加；
+4. 折叠在 `<details>` 中的提交记录（`git log --oneline <上一个 tag>..<本次 tag>`；首个版本列出全部提交）。
+
 `scripts/release.sh` 的完整流程与安全检查：
 
-1. 要求已安装并登录 `gh`（`gh auth status`）、已配置 `origin`、**工作区干净**；拒绝低于当前 `VERSION` 的版本号；若本地或远端已存在 `v<版本>` tag 或同名 GitHub Release 则直接报错退出；
+1. 要求已安装并登录 `gh`（`gh auth status`）、已配置 `origin`、**工作区干净**；拒绝低于当前 `VERSION` 的版本号；若本地或远端已存在 `v<版本>` tag 或同名 GitHub Release 则直接报错退出；检查 `CHANGELOG.md` 中存在非空的目标版本小节，缺失时直接报错并提示补充；
 2. 运行 `./test.sh`，测试失败不会改动任何文件；
 3. 写入新的 `VERSION`，由 `./build.sh` 同步 `Resources/Info.plist`，再由 `./scripts/make-dmg.sh` 构建并挂载校验 DMG + SHA256；
 4. 提交版本变更（`Release v<版本>`），推送到远端分支（默认 `main`，可用 `--branch` 或 `RELEASE_BRANCH` 覆盖）；
 5. 创建并推送注解 tag `v<版本>`；
-6. 执行 `gh release create v<版本> dist/ScyroxBattery-<版本>.dmg dist/ScyroxBattery-<版本>.dmg.sha256 [额外附件] --title "ScyroxBattery v<版本>" --notes ... --verify-tag`，自动生成默认 Release 说明（含安装步骤、体积、SHA256 与 README 链接）。
+6. 把生成的 Release 说明写入临时文件，执行 `gh release create v<版本> dist/ScyroxBattery-<版本>.dmg dist/ScyroxBattery-<版本>.dmg.sha256 [额外附件] --title "ScyroxBattery v<版本>" --notes-file <临时文件> --verify-tag`。
 
 说明：
 
+- `--dry-run`（别名 `--print-notes`）只把目标版本的 Release 说明打印到标准输出，不做任何修改，也不要求 `gh` 登录或工作区干净；若 `dist/ScyroxBattery-<版本>.dmg` 及其 `.sha256` 已存在会使用真实体积与校验和，否则以「构建后生成」占位。
 - 若要发布**当前 VERSION 对应的版本**（例如首次发布，或上一次推送 tag 后创建 Release 失败需要补发），直接运行 `./scripts/release.sh $(cat VERSION)`：版本号不变时不产生新的版本提交，但同样会测试、构建、校验、打 tag 并发布。
 - 若分支推送失败不会留下 tag，可直接重跑；若 tag 推送失败脚本会自动删除本地 tag；若 Release 创建失败，脚本会打印补发命令。
 - 校验已发布的 Release 与附件：
@@ -325,7 +342,8 @@ VERSION                     当前版本号（单一来源，当前 1.1.0）
 build.sh                    构建 + ad-hoc 签名 -> build/ScyroxBattery.app
 test.sh                     运行协议/状态机测试
 scripts/make-dmg.sh         构建并打包校验 dist/ScyroxBattery-<版本>.dmg + SHA256
-scripts/release.sh          发版：测试/更新版本/构建 DMG/提交/tag/推送/GitHub Release
+scripts/release.sh          发版：读取 CHANGELOG 更新内容/测试/更新版本/构建 DMG/提交/tag/推送/GitHub Release
+CHANGELOG.md                更新日志（每个版本一节；发版时必须先新增目标版本小节）
 docs/screenshots/           README 状态截图（仅 App 窗口/状态项自捕获）
 screenshots/                历史自捕获原始截图（仅 App 窗口/状态项）
 README.md                   本文件
