@@ -24,19 +24,36 @@ final class HIDController {
 
     private let debugLogging: Bool
     private let history: BatteryHistoryStore
+    private let chargeStore: ChargeHistoryStore
+    private let chargeTrackingEnabled: Bool
+    private var chargeTracker: ChargeTracker
 
     private(set) var state = DeviceState() {
         didSet {
             persistHistoryIfNeeded(previous: oldValue)
+            updateChargeTracking()
             if state != oldValue {
                 onChange?(state)
             }
         }
     }
     var onChange: ((DeviceState) -> Void)?
+    var onChargeChange: (([ChargeSession]) -> Void)?
 
-    init(history: BatteryHistoryStore = BatteryHistoryStore()) {
+    /// Recent charge sessions (oldest first; the last one may be active).
+    var chargeSessions: [ChargeSession] {
+        chargeTracker.sessions
+    }
+
+    init(
+        history: BatteryHistoryStore = BatteryHistoryStore(),
+        chargeStore: ChargeHistoryStore = ChargeHistoryStore(),
+        chargeTrackingEnabled: Bool = true
+    ) {
         self.history = history
+        self.chargeStore = chargeStore
+        self.chargeTrackingEnabled = chargeTrackingEnabled
+        self.chargeTracker = ChargeTracker(sessions: chargeStore.load())
         debugLogging = ProcessInfo.processInfo.environment["SCYROX_BATTERY_DEBUG"] == "1"
         manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
 
@@ -78,6 +95,10 @@ final class HIDController {
     }
 
     func stop() {
+        if chargeTrackingEnabled, chargeTracker.touchActive(at: Date()) {
+            chargeStore.save(chargeTracker.sessions)
+            onChargeChange?(chargeTracker.sessions)
+        }
         pollTimer?.invalidate()
         pollTimer = nil
         timeoutWorkItem?.cancel()
@@ -460,6 +481,19 @@ final class HIDController {
         guard let snapshot = history.load() else { return }
         state.restoreLastKnownBattery(snapshot.battery, at: snapshot.readAt)
         log("restored lastKnownBattery=\(snapshot.battery) at \(ISO8601DateFormatter().string(from: snapshot.readAt))")
+    }
+
+    // MARK: - Charge session tracking
+
+    private func updateChargeTracking() {
+        guard chargeTrackingEnabled else { return }
+        let changed = chargeTracker.update(with: state, at: Date())
+        guard changed else { return }
+        chargeStore.save(chargeTracker.sessions)
+        onChargeChange?(chargeTracker.sessions)
+        if let session = chargeTracker.sessions.last {
+            log("charge sessions (\(chargeTracker.sessions.count)): latest started=\(ISO8601DateFormatter().string(from: session.startedAt)) ended=\(session.endedAt.map { ISO8601DateFormatter().string(from: $0) } ?? "active") before=\(session.batteryBefore.map(String.init) ?? "-") after=\(session.batteryAfter.map(String.init) ?? "-") definitive=\(session.isDefinitive)")
+        }
     }
 
     // MARK: - Helpers

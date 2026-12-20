@@ -4,26 +4,121 @@ import ServiceManagement
 
 final class AppModel: ObservableObject {
     @Published var state = DeviceState()
+    @Published var chargeSessions: [ChargeSession] = []
     @Published var launchAtLogin = false
     @Published var launchAtLoginMessage: String?
 
     let hid: HIDController
-    /// Debug/verification hook: `SCYROX_BATTERY_DEMO_STATE=connected|charging|docked|disconnected|low|refreshing|receiver-off`
-    /// renders a fixed state without a mouse attached (used for preview screenshots).
+    /// Debug/verification hook: `SCYROX_BATTERY_DEMO_STATE=connected|charging|docked|inferred|full|disconnected|low|refreshing|receiver-off`
+    /// renders a fixed state (with deterministic demo charge history) without
+    /// a mouse attached; used for preview screenshots.
     private let demoStateName: String?
 
     init() {
         let demo = ProcessInfo.processInfo.environment["SCYROX_BATTERY_DEMO_STATE"]
-        demoStateName = demo
-        hid = HIDController()
+        let demoState = demo.flatMap { AppModel.makeDemoState($0) }
+        demoStateName = demoState == nil ? nil : demo
+        // Demo renders must not pollute the real persisted charge history.
+        hid = HIDController(chargeTrackingEnabled: demoState == nil)
         hid.onChange = { [weak self] newState in
             guard let self, self.demoStateName == nil else { return }
             self.state = newState
         }
-        if let demo, let demoState = AppModel.makeDemoState(demo) {
+        hid.onChargeChange = { [weak self] sessions in
+            guard let self, self.demoStateName == nil else { return }
+            self.chargeSessions = sessions
+        }
+        if let demo, let demoState {
             state = demoState
+            chargeSessions = AppModel.makeDemoChargeSessions(demo, now: Date())
+        } else {
+            chargeSessions = hid.chargeSessions
         }
         refreshLaunchAtLogin()
+    }
+
+    /// Deterministic demo charge history relative to `now` so preview
+    /// screenshots show populated (and deterministic) 充电与续航 states.
+    private static func makeDemoChargeSessions(_ name: String, now: Date) -> [ChargeSession] {
+        switch name.lowercased() {
+        case "connected", "refreshing":
+            let ended = now.addingTimeInterval(-(5 * 3600 + 20 * 60))
+            let started = ended.addingTimeInterval(-(22 * 60))
+            return [
+                ChargeSession(
+                    startedAt: started,
+                    endedAt: ended,
+                    batteryBefore: 12,
+                    batteryAfter: 100,
+                    isDefinitive: false,
+                    lastSeenAt: ended
+                )
+            ]
+        case "low":
+            let ended = now.addingTimeInterval(-(9 * 3600 + 40 * 60))
+            let started = ended.addingTimeInterval(-(25 * 60))
+            return [
+                ChargeSession(
+                    startedAt: started,
+                    endedAt: ended,
+                    batteryBefore: 8,
+                    batteryAfter: 100,
+                    isDefinitive: false,
+                    lastSeenAt: ended
+                )
+            ]
+        case "charging":
+            let started = now.addingTimeInterval(-(18 * 60))
+            return [
+                ChargeSession(
+                    startedAt: started,
+                    endedAt: nil,
+                    batteryBefore: 55,
+                    batteryAfter: nil,
+                    isDefinitive: true,
+                    lastSeenAt: now
+                )
+            ]
+        case "docked", "inferred":
+            let started = now.addingTimeInterval(-(25 * 60))
+            return [
+                ChargeSession(
+                    startedAt: started,
+                    endedAt: nil,
+                    batteryBefore: 60,
+                    batteryAfter: nil,
+                    isDefinitive: false,
+                    lastSeenAt: now
+                )
+            ]
+        case "full", "dock-full", "full-standby":
+            let started = now.addingTimeInterval(-(35 * 60))
+            return [
+                ChargeSession(
+                    startedAt: started,
+                    endedAt: nil,
+                    batteryBefore: 100,
+                    batteryAfter: nil,
+                    isDefinitive: false,
+                    lastSeenAt: now
+                )
+            ]
+        case "disconnected":
+            let ended = now.addingTimeInterval(-(22 * 3600 + 15 * 60))
+            let started = ended.addingTimeInterval(-(38 * 60))
+            return [
+                ChargeSession(
+                    startedAt: started,
+                    endedAt: ended,
+                    batteryBefore: 15,
+                    batteryAfter: 100,
+                    isDefinitive: false,
+                    lastSeenAt: ended
+                )
+            ]
+        default:
+            return []
+        }
     }
 
     private static func makeDemoState(_ name: String) -> DeviceState? {
@@ -51,6 +146,12 @@ final class AppModel: ObservableObject {
             state.mouseConnected = false
             state.lastKnownBattery = 60
             state.inferredDockCharging = true
+        case "full", "dock-full", "full-standby":
+            // Quiet full-battery standby on the dock: wireless link down and
+            // last known battery 100 (counts as an inferred charge session).
+            state.mouseConnected = false
+            state.lastKnownBattery = 100
+            state.inferredDockCharging = false
         case "disconnected":
             state.mouseConnected = false
         case "low":

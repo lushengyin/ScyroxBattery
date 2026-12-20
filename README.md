@@ -4,8 +4,8 @@
 
 没有第三方依赖，纯 Swift + AppKit + SwiftUI，直接编译成 `.app`。
 
-- 当前版本：`v1.0.0`
-- 下载安装包：[Releases](https://github.com/lushengyin/ScyroxBattery/releases/latest)（`ScyroxBattery-1.0.0.dmg`，约 1.5 MB）
+- 当前版本：`v1.1.0`
+- 下载安装包：[Releases](https://github.com/lushengyin/ScyroxBattery/releases/latest)（`ScyroxBattery-1.1.0.dmg`，约 1.5 MB）
 - 状态截图：[见下方「状态截图」](#状态截图)
 
 ## 功能
@@ -13,8 +13,8 @@
 - **菜单栏实时显示电量**：自绘鼠标形状模板图标（机身液位随电量上升，自动适配浅色/深色菜单栏）+ 百分比（如 `76%`）；确定充电时在鼠标旁显示实心闪电；鼠标未连接或接收器未插入时图标与文字变暗并显示 `—`。
 - **点击状态项弹出面板**（原生材质 + 自适应浅色/深色外观，图标同款近黑 + 酸橙绿主视觉）：
   - 顶部主卡片：自绘矢量鼠标图标（俯视轮廓、滚轮与按键分割线，机身液位高度表示电量百分比；充电实心闪电 / 推测空心闪电）、圆角大号电量百分比与状态胶囊（已连接 / 充电中 / 可能正在充电（推测） / 可能已充满（推测） / 鼠标未连接 / 接收器未连接）
-  - 分组信息卡片（状态 / 设备信息）：电池电量、充电状态、USB 供电状态
-  - 鼠标连接状态、接收器连接状态
+  - 分组信息卡片（状态 / 充电与续航 / 设备信息）：电池电量、充电状态、USB 供电状态；上次充电时间、上次充电时长、已使用时长、电量变化（如 `100% → 76%`）、满电续航估算；鼠标连接状态、接收器连接状态
+  - **充电与续航**：记录每次充电的开始/结束时间、充电前后电量与来源（真实充电信号 / 底座充电推测），在面板中显示「上次充电（今天 18:30 / 昨天 18:30 / 日期）」、已使用时长、电量变化与标注为「估算」的满电续航；充电中改为显示「充电中…」（满电待机时显示「可能已充满…」）、开始充电时间、已充时长与充电方式；没有记录时显示「暂无记录」
   - 上次更新时间（HH:mm:ss）
   - 鼠标设备 VID:PID、接收器序列号
   - **刷新** 按钮（`⌘R`）、**退出** 按钮（`⌘Q`）
@@ -28,6 +28,12 @@
   - 真实充电信号（卡片 `byte[5] == 1` 或通知 `0x20`）始终优先，显示确定的「充电中」；没有上次电量（首次启动且从未读到过电量）时维持「鼠标未连接」/`—`；鼠标重连、真实充电或接收器拔出会立即清除推测状态。
   - **上次电量持久化**：每次从设备读到有效电量（0–100%，卡片应答或 `0x0E` 通知，均在常规校验之后）都会把数值与读取时间写入 `UserDefaults`（`dev.scyroxbattery.menubar` 的 `lastKnownBattery` / `lastKnownBatteryAt`）。App 启动或重新打开接收器时先恢复该记录，因此「鼠标已放在底座上时重启 App」也能立即显示推测状态。超过 24 小时的记录在加载时忽略（避免展示一天前的旧百分比）；恢复的读数始终标注为「上次」并显示记录时间。接收器拔出/唤醒重置不会清除已持久化的历史记录（`lastKnownBattery` 键保持不变），新读数会覆盖旧值。
   - **上次 100% 的安静状态**：接收器在线、鼠标无线断开且上次电量为 100% 时不显示「可能正在充电（推测）」推测（没有可充的电量），但也不会退回「鼠标未连接 / `—`」，而是显示安静的「可能已充满（推测）」胶囊与「上次电量 100%（上次）」，鼠标图标显示满电但无闪电；真实充电信号（「充电中」）仍然照常优先。
+- **充电记录与续航估算**：
+  - **充电会话判定**：真实充电（卡片 `byte[5] == 1` 或通知 `0x20`）、底座充电推测（接收器在线 + 无线断开 + 上次电量 0–99%）以及 100% 满电待机（接收器在线 + 无线断开 + 上次电量 100%）都视为一次充电会话开始；鼠标重新连上无线链路、真实充电信号关闭或接收器断开时视为结束（结束时间即「上次充电时间」）。
+  - **记录内容**：开始时间、结束时间、充电前电量（未知则留空）、充电结束后的首个有效电量读数（自动忽略唤醒后约 0.5 秒内出现的瞬态 `99%` / `0x63`，除非它持续超过这个窗口）、以及本次是真实信号还是推测（`isDefinitive`）。结束后的读数在鼠标首次在线时补录，若当时未联网则保持未知并在下次有效读数出现时补全。
+  - **持久化与恢复**：最近 10 次会话（JSON）写入 `UserDefaults`（`dev.scyroxbattery.menubar` 的 `chargeSessions` 键），时间为 `Date`。App 重启时若充电仍在进行，会沿用原会话的开始时间继续计时；若重启后发现已不在充电，则以最后一次观测到充电的时间（`lastSeenAt`）作为结束时间并补录当前电量。快速反复放上/离开底座或通知抖动在 5 秒内会合并为同一次会话（防抖）；重启/唤醒时的中间状态不会误产生会话。
+  - **面板展示**：非充电状态显示「上次充电」相对时间（悬停显示本地绝对时间、充电时段与来源）、「充电时长」（如 `18:30–18:52，共 22 分钟`）、「已使用」（每分钟刷新/定时刷新）、「电量变化」（`100% → 76%`，无实时电量时显示「充后 100%」）、「续航估算」。续航估算按 `已使用时长 × 100 ÷ 电量下降百分比` 线性计算满电可用时间，明确标注「（估算）」；已使用不足 5 分钟、电量未下降至少 1%、缺少充后/当前电量或距上次充电超过 14 天时显示「数据不足」，悬停说明原因。充电中显示「本次充电 充电中… / 可能已充满…」、「开始充电」、「已充时长」、「充电方式」。
+  - **注意**：推测充电沿用与「可能正在充电（推测）」相同的启发式——任何「接收器在线 + 无线断开 + 上次电量 <100%」都会开始一段推测充电记录。若鼠标在桌面上休眠导致无线断开，也可能被记为一次推测充电；面板与悬浮提示均标注来源为推测。
 - **设备热插拔/睡眠唤醒**：通过 `IOHIDManager` 匹配/移除回调感知接收器拔出与重新插入；监听 `NSWorkspace.didWakeNotification`，唤醒后重新枚举并打开接收器；请求连续超时也会自动重新打开 HID 接口。
 - 仅发送只读的"读取设备卡片"命令，**不写入任何配置、不改固件**。
 
@@ -35,7 +41,7 @@
 
 系统要求：macOS 13 及以上。当前 Release 的 DMG 为 **Apple Silicon（arm64）** 构建；Intel Mac 可按下方「构建」从源码编译（`build.sh` 按本机架构编译）。
 
-1. 打开 [Releases 页面](https://github.com/lushengyin/ScyroxBattery/releases/latest)，下载最新的 `ScyroxBattery-<版本>.dmg`（当前为 `ScyroxBattery-1.0.0.dmg`）。
+1. 打开 [Releases 页面](https://github.com/lushengyin/ScyroxBattery/releases/latest)，下载最新的 `ScyroxBattery-<版本>.dmg`（当前为 `ScyroxBattery-1.1.0.dmg`）。
 2. 双击挂载 DMG，把 `ScyroxBattery.app` 拖到 `Applications` 文件夹（DMG 内含 `Applications` 快捷方式）。
 3. 从「应用程序」启动，菜单栏会出现 SCYROX 鼠标电量状态项。
 
@@ -43,7 +49,7 @@
 
 ```bash
 # 在同一目录下载 .dmg 和 .dmg.sha256 后执行
-shasum -a 256 -c ScyroxBattery-1.0.0.dmg.sha256
+shasum -a 256 -c ScyroxBattery-1.1.0.dmg.sha256
 ```
 
 > **关于 Gatekeeper**：应用使用 ad-hoc 签名，未经过 Apple 公证。通过浏览器下载后首次打开可能被系统拦截（提示"无法验证开发者"或"已损坏，应移到废纸篓"）。可右键点击 `ScyroxBattery.app` →「打开」，或在「系统设置 → 隐私与安全性」中点击「仍要打开」；也可以用命令移除隔离属性：
@@ -54,53 +60,53 @@ shasum -a 256 -c ScyroxBattery-1.0.0.dmg.sha256
 
 ## 状态截图
 
-以下截图均来自 App 自身窗口/状态项的自捕获（或从自捕获图裁切到窗口/状态项本身），**不包含桌面、壁纸、程序坞、其他窗口或无关的菜单栏项目**。部分状态通过演示钩子 `SCYROX_BATTERY_DEMO_STATE=...` 渲染，已在图注中注明。
+以下截图均来自 App 自身窗口/状态项的自捕获（或从自捕获图裁切到窗口/状态项本身），**不包含桌面、壁纸、程序坞、其他窗口或无关的菜单栏项目**。各状态通过演示钩子 `SCYROX_BATTERY_DEMO_STATE=...` 渲染，其中充电与续航卡片里的时间/电量为演示钩子注入的确定性演示记录（不写入真实 `chargeSessions` 持久化），已在图注中注明。
 
 ### 已连接（未充电）
 
 ![已连接（未充电）：76%](docs/screenshots/state-connected.png)
 
-菜单栏显示 `76%` + 鼠标液位图标；面板顶部为「已连接 · 未充电」，设备信息显示 VID:PID 与接收器序列号。
+菜单栏显示 `76%` + 鼠标液位图标；面板顶部为「已连接 · 未充电」，设备信息显示 VID:PID 与接收器序列号；「充电与续航」显示上次充电时间、充电时长、已使用时长、电量变化 `100% → 76%` 与满电续航估算「约 22 小时 13 分（估算）」。
 
-> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=connected` 渲染的 76% 已连接状态（本机真机未读到过 76%，真实读数记录见「实测记录」）。
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=connected` 渲染的 76% 已连接状态（本机真机未读到过 76%，真实读数记录见「实测记录」），并注入一条 5 小时 20 分前结束、充后 100% 的演示充电记录。
 
 ### 已连接 · 充电中（USB 供电，确定状态）
 
 ![已连接 · 充电中（USB 供电）：68%](docs/screenshots/state-charging-demo.png)
 
-状态胶囊与充电状态行显示「充电中」，USB 供电为「已连接」；主视觉为绿色液位 + 实心闪电，菜单栏百分比旁显示实心闪电。该状态由真实充电信号（卡片应答 `byte[5] == 1` 或通知 `0x20`）驱动。
+状态胶囊与充电状态行显示「充电中」，USB 供电为「已连接」；主视觉为绿色液位 + 实心闪电，菜单栏百分比旁显示实心闪电；「充电与续航」改为显示「本次充电 充电中…」（开始充电时间、已充时长、充电方式「USB 供电」）。该状态由真实充电信号（卡片应答 `byte[5] == 1` 或通知 `0x20`）驱动。
 
-> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=charging` 渲染的 68% 状态。本机只在接收器充电座上实测过无线充电（协议不上报充电字段）；有线 USB 充电的确定信号仅由协议代码与合成报文单测覆盖，尚未在真机触发，因此这里如实标注为演示状态截图。
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=charging` 渲染的 68% 状态，并注入一条 18 分钟前开始的演示充电中会话。本机只在接收器充电座上实测过无线充电（协议不上报充电字段）；有线 USB 充电的确定信号仅由协议代码与合成报文单测覆盖，尚未在真机触发，因此这里如实标注为演示状态截图。
 
 ### 离线在充电座：「可能正在充电（推测）」（<100%）
 
-![可能正在充电（推测）：70%（上次）](docs/screenshots/state-dock-inferred.png)
+![可能正在充电（推测）：60%（上次）](docs/screenshots/state-dock-inferred.png)
 
-鼠标在接收器充电座上（无线链路断开、接收器卡片全 0）时，接收器在线但鼠标无线未连接；面板显示「可能正在充电（推测）」与上次电量「70%（上次）」，主视觉为暗色酸橙液位、虚线空心闪电与虚线「推测」胶囊。菜单栏保留 `70%`（字色变暗）+ 空心闪电。
+鼠标在接收器充电座上（无线链路断开、接收器卡片全 0）时，接收器在线但鼠标无线未连接；面板显示「可能正在充电（推测）」与上次电量「60%（上次）」，主视觉为暗色酸橙液位、虚线空心闪电与虚线「推测」胶囊；「充电与续航」显示「本次充电 充电中…」、「开始充电」、「已充时长」与「充电方式：底座充电（推测）」。菜单栏保留 `60%`（字色变暗）+ 空心闪电。
 
-> 截图说明：真机自捕获（2026-12-19，鼠标在充电座上重启 App 后从持久化记录恢复）。`lastKnownBattery=70` 取自同日 16:57 真机实际观测值，但重启测试时写入的持久化记录为测试种子值（验证后已恢复真机实际的 100% 记录），详见「实测记录」。
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=docked` 渲染的 60% 推测充电状态（含 25 分钟前开始的演示推测会话）。先前版本的真机 70% 重启恢复实测记录保留在「实测记录」中；本次因新增「充电与续航」卡片而重新自捕获截图。
 
 ### 离线在充电座：「可能已充满（推测）」（100% 上次）
 
 ![可能已充满（推测）：100%（上次）](docs/screenshots/state-dock-full.png)
 
-鼠标在充电座上且上次读数为 100% 时，不显示「可能正在充电（推测）」，也不退回 `—`，而是显示安静的「可能已充满（推测）」与「100%（上次）」，主视觉为满电鼠标、无闪电。
+鼠标在充电座上且上次读数为 100% 时，不显示「可能正在充电（推测）」，也不退回 `—`，而是显示安静的「可能已充满（推测）」与「100%（上次）」，主视觉为满电鼠标、无闪电；「充电与续航」显示「本次充电 可能已充满…」与「充电方式：满电待机（推测）」，满电待机同样计为一次推测充电会话。
 
-> 截图说明：真机自捕获（2026-12-19 19:24，鼠标在充电座时重启 App，从真机实际持久化的 100% 记录恢复）。
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=full` 渲染的 100% 满电待机状态（含 35 分钟前开始的演示会话）。先前的真机 19:24 重启恢复实测记录保留在「实测记录」中。
 
 ### 鼠标未连接（接收器在线）
 
 ![鼠标未连接：—](docs/screenshots/state-mouse-disconnected.png)
 
-接收器已连接但鼠标无线未连接（且没有可用的上次电量记录）时，面板显示「鼠标未连接」、电量 `—`，鼠标轮廓变暗；状态行显示接收器「已连接」、鼠标连接「未连接」。
+接收器已连接但鼠标无线未连接（且没有可用的上次电量记录）时，面板显示「鼠标未连接」、电量 `—`，鼠标轮廓变暗；状态行显示接收器「已连接」、鼠标连接「未连接」；「充电与续航」仍可显示历史记录（演示图为昨天结束的充电、已使用 22 小时 15 分、充后 100%，因无实时电量续航估算显示「数据不足」）。
 
-> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=disconnected` 渲染。
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=disconnected` 渲染，并注入一条昨天结束的演示充电记录以展示无实时电量时的排版。
 
 ### 接收器未连接
 
 ![接收器未连接：—](docs/screenshots/state-receiver-disconnected.png)
 
-接收器被拔出或 HID 设备未打开时，面板状态胶囊显示「接收器未连接」，鼠标连接与接收器均显示「未连接」，电量 `—`；菜单栏图标变暗并显示 `—`。
+接收器被拔出或 HID 设备未打开时，面板状态胶囊显示「接收器未连接」，鼠标连接与接收器均显示「未连接」，电量 `—`；菜单栏图标变暗并显示 `—`；「充电与续航」在没有历史记录时显示「暂无记录」。
 
 > 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=receiver-off` 渲染的 App 内容自捕获（浅色）。
 
@@ -116,9 +122,9 @@ shasum -a 256 -c ScyroxBattery-1.0.0.dmg.sha256
 
 ![低电量（12%）](docs/screenshots/state-low.png)
 
-电量 ≤ 20% 时液位与电池图标切换为橙红告警色，状态胶囊与充电状态仍为「已连接 · 未充电」。
+电量 ≤ 20% 时液位与电池图标切换为橙红告警色，状态胶囊与充电状态仍为「已连接 · 未充电」；「充电与续航」中的电量变化与图标随之变为低电量告警色（演示记录为 `100% → 12%`，估算约 10 小时 59 分）。
 
-> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=low` 渲染。
+> 截图说明：演示钩子 `SCYROX_BATTERY_DEMO_STATE=low` 渲染，并注入一条 9 小时 40 分前结束的演示充电记录。
 
 ## 协议要点（来自 S-center 前端 `protocol.js` / `app.js`，并在真机验证）
 
@@ -156,7 +162,7 @@ shasum -a 256 -c ScyroxBattery-1.0.0.dmg.sha256
 
 要求：macOS 13+、Xcode Command Line Tools（`swiftc`）。脚本按当前主机架构编译（Apple Silicon 为 arm64）。
 
-版本号由仓库根目录的 `VERSION` 文件统一管理（当前 `1.0.0`）。`build.sh` 读取它并写入 `Resources/Info.plist` 的 `CFBundleShortVersionString` 与 `CFBundleVersion`，再复制进 `.app`。
+版本号由仓库根目录的 `VERSION` 文件统一管理（当前 `1.1.0`）。`build.sh` 读取它并写入 `Resources/Info.plist` 的 `CFBundleShortVersionString` 与 `CFBundleVersion`，再复制进 `.app`。
 
 ```bash
 ./build.sh        # -> build/ScyroxBattery.app（ad-hoc 签名，版本号来自 VERSION）
@@ -222,12 +228,12 @@ open build/ScyroxBattery.app
 - 校验已发布的 Release 与附件：
 
   ```bash
-  gh release view v1.0.0
-  gh release download v1.0.0 --pattern 'ScyroxBattery-1.0.0.dmg*'
-  shasum -a 256 -c ScyroxBattery-1.0.0.dmg.sha256
+  gh release view v1.1.0
+  gh release download v1.1.0 --pattern 'ScyroxBattery-1.1.0.dmg*'
+  shasum -a 256 -c ScyroxBattery-1.1.0.dmg.sha256
   ```
 
-- 当前已发布版本：`v1.0.0` — <https://github.com/lushengyin/ScyroxBattery/releases/tag/v1.0.0>
+- 当前已发布版本：`v1.1.0` — <https://github.com/lushengyin/ScyroxBattery/releases/tag/v1.1.0>
 
 ## 开机自动启动
 
@@ -251,9 +257,9 @@ open build/ScyroxBattery.app
   ```
 
 - `kill -USR1 <pid>`：切换弹出面板（便于脚本/截图，不依赖鼠标点击）。
-- `kill -USR2 <pid>`：把当前运行中的应用自身窗口渲染成 PNG，并写出 `state.json` 到 `/tmp/scyrox_battery_snapshot/`（可用环境变量 `SCYROX_BATTERY_SNAPSHOT_DIR` 改目录）。包含 `status-item.png`、`popover-content.png` 及通过 WindowServer 捕获自身窗口的 `capture-status-item.png`、`capture-popover.png`。
+- `kill -USR2 <pid>`：把当前运行中的应用自身窗口渲染成 PNG，并写出 `state.json` 到 `/tmp/scyrox_battery_snapshot/`（可用环境变量 `SCYROX_BATTERY_SNAPSHOT_DIR` 改目录）。包含 `status-item.png`、`popover-content.png` 及通过 WindowServer 捕获自身窗口的 `capture-status-item.png`、`capture-popover.png`；`state.json` 还包含 `chargePhase`、`chargeActivity`、`chargeStartedAt/EndedAt`、`chargeBatteryBefore/After`、`chargeUsedSeconds`、`chargeEstimatedFullRuntimeSeconds`、`chargeHistory` 等充电与续航字段，便于核对。
 - `SCYROX_BATTERY_APPEARANCE=light|dark`：强制应用浅色/深色外观，便于分别截图验证。
-- `SCYROX_BATTERY_DEMO_STATE=connected|charging|docked|disconnected|low|refreshing|receiver-off`：不依赖真实鼠标，按指定状态渲染面板与菜单栏状态项（`connected` 为 76% 已连接，`charging` 为 68% 充电中，`docked` / `inferred` 为 60% 底座充电推测状态，`receiver-off` 为接收器未连接；仅用于预览截图）。
+- `SCYROX_BATTERY_DEMO_STATE=connected|charging|docked|inferred|full|disconnected|low|refreshing|receiver-off`：不依赖真实鼠标，按指定状态渲染面板与菜单栏状态项（`connected` 为 76% 已连接，`charging` 为 68% 充电中，`docked` / `inferred` 为 60% 底座充电推测状态，`full` / `dock-full` / `full-standby` 为 100% 满电待机推测状态，`receiver-off` 为接收器未连接；仅用于预览截图）。演示模式还会注入确定性的演示充电记录（`connected`/`low`/`disconnected` 有已结束记录，`charging`/`docked`/`full` 有进行中会话），并禁用真实 `chargeSessions` 持久化，避免污染真实记录。
 
 ### 自捕获截图说明
 
@@ -261,7 +267,17 @@ open build/ScyroxBattery.app
 - `screenshots/` 目录保留了历次版本（v2–v5）的自捕获原始图与真机截图（均为 App 自身窗口/状态项，透明或纯色背景），供核对；旧版包含桌面/系统菜单栏的全屏截图已移除。`screenshots/menubar-v4.png` 为浅色/深色菜单栏状态项合成预览，`screenshots/menubar-v4-1x-2x.png` 为菜单栏模板图标 1×/2× 渲染检查（含 1× 最近邻放大 4× 像素视图），`screenshots/status-item-docked.png` 为底座充电推测状态的菜单栏状态项自捕获。
 - 当前工作 shell 的父进程（Orca Agents）没有"屏幕录制"TCC 权限，系统 `screencapture` 拿不到其他应用窗口和状态栏项目；因此所有截图都来自运行中 App 自身通过 WindowServer / 视图渲染的自捕获（`capture-popover.png`、`popover-content.png`、`status-item.png` 等）。
 
-## 实测记录（本机，2026-12-19）
+## 实测记录（本机）
+
+### 2026-12-20 充电记录与续航（v1.1.0）
+
+- `./test.sh`：新增充电会话状态机与持久化、续航估算/格式化测试后全部通过（`ALL PASS`），既有协议/状态机/上次电量测试保持通过。
+- `./build.sh`：构建并 ad-hoc 签名 `build/ScyroxBattery.app` 成功；`./scripts/release.sh 1.1.0` 打包 DMG 并在挂载校验中通过 `codesign --verify --deep --strict`。
+- 真机重启验证：将新版本安装到 `/Applications/ScyroxBattery.app` 后重启，鼠标在线 95%、未充电；自捕获 `state.json` 显示 `receiverConnected=true`、`mouseConnected=true`、`battery=95`、`charging=false`、`chargePhase="none"`、`chargeSessionCount=0`、`chargeHistory=[]`，`defaults read dev.scyroxbattery.menubar` 中没有 `chargeSessions`（没有误建会话）。验证中发现并修复了一个恢复期问题：启动/唤醒时仅由持久化上次电量推导出的「推测充电」状态没有新的设备观测时间戳，曾会误建约 0.06 秒的空会话；现在 `ChargeTracker` 只对带新 `lastUpdate` 的真实设备观测开始/结束会话。
+- 演示钩子自捕获：`SCYROX_BATTERY_DEMO_STATE=connected|charging|docked|full|low|disconnected|receiver-off` 分别生成 `docs/screenshots/state-*.png`（均为 680px 宽的 App 弹窗内容自捕获，仅窗口本身、透明圆角，无桌面/程序坞/其他窗口），`state.json` 同步包含 `chargePhase`、`chargeActivity`、`chargeLastTimeText`、`chargeEstimateText` 等字段用于核对；这些图中的充电记录为确定性的演示注入值，不代表真机实测充电。
+- 真机上的完整「放上充电座 → 离开充电座」充电会话本轮没有重新执行（鼠标在线使用中）；状态机对真实捕获报文（全 0 卡片、`0x2A` 断开/连接、`0x0E` 瞬态 99% → 55%）的覆盖见 `Tests/main.swift` 中的集成测试。
+
+### 2026-12-19 协议与底座充电
 
 - 环境：macOS 15.7.3 (24G419)，Apple M3 Max，显示器 3840×2160@2x。
 - 设备：`V12L Ultra RECEIVER`，VID `0x395A`，PID `0x0008`，版本 `0.18`，序列号 `AA26110217193`。
@@ -281,9 +297,9 @@ open build/ScyroxBattery.app
   - 主动通知 `0x0E`/`0x2A` 已在真机捕获并纳入 `./test.sh` 真实报文单测（`0x20` 仍只用合成报文覆盖）。
   - 对照实验：鼠标离开底座后在桌面静置、不移动约 2 分 38 秒（App 每 30 秒轮询一次 card），期间卡片始终保持 `connected=1`、电量 60%，没有收到 `0x2A` 断开通知，也未复现之前"约 1 分钟自动休眠变全 0"（轮询可能让鼠标保持唤醒；休眠设置读取为 60000ms）。因此运行中收到的 `0x2A` 断开通知目前只在放上底座时观测到；但理论上关机/超出范围也可能产生同样的 `0x2A`，所以 App 只把它作为「可能正在充电（推测）」的启发式状态，并在文案、图标和提示里明确标注为推测；真实充电信号、100% 满电、无上次电量、鼠标重连或接收器拔出都会被排除/清除。
   - 真机验证（16:57）：运行中的 `/Applications/ScyroxBattery.app` 在鼠标短暂离开底座再放回后，`state.json` 显示 `mouseConnected=false`、`inferredDockCharging=true`、`lastKnownBattery=70`、`displayBattery=70`、`statusItemTitle="70%"`，面板显示「可能正在充电（推测）」与「70%（上次）」，见 `screenshots/popover-v3-docked-live.png`。
-  - 真机验证（19:24，重启恢复）：鼠标在充电座上（接收器卡片为全 0，`mouseConnected=false`）时重启 `/Applications/ScyroxBattery.app`。真机在 19:21 连接时曾写入 `lastKnownBattery=100`、`lastKnownBatteryAt=2026-12-19T11:22:17Z`；重启后 `state.json` 显示 `receiverConnected=true`、`mouseConnected=false`、`inferredDockCharging=false`、`hasLastKnownFullBattery=true`、`lastKnownBattery=100`、`displayBattery=100`、`isShowingLastKnownBattery=true`、`statusItemTitle="100%"`，面板显示「可能已充满（推测）」与「100%（上次）」，见 `docs/screenshots/state-dock-full.png`（原图 `screenshots/popover-v5-restart-docked-full.png`）。
-  - 真机验证（19:24，<100% 重启恢复，种子测试值）：将 `UserDefaults` 临时改为协调者批准的种子值（`lastKnownBattery=70`，取自 16:57 真机实际观测；`lastKnownBatteryAt` 为测试时刻）后在鼠标仍位于充电座时重启 App，日志显示 `restored lastKnownBattery=70`，`state.json` 显示 `receiverConnected=true`、`mouseConnected=false`、`inferredDockCharging=true`、`lastKnownBattery=70`、`displayBattery=70`、`isShowingLastKnownBattery=true`、`statusItemTitle="70%"`，面板显示「可能正在充电（推测）」与「70%（上次）」，见 `docs/screenshots/state-dock-inferred.png`（原图 `screenshots/popover-v5-restart-docked.png`）。验证后已恢复真机实际持久化的 100% 记录并正常重启，安装的 App 中没有残留种子值。
-  - 持久化实测（19:21）：新版本运行且鼠标在线 100% 时，`defaults read dev.scyroxbattery.menubar` 可见 `lastKnownBattery = 100` 与 `lastKnownBatteryAt`；每次 30 秒轮询到有效读数都会刷新读取时间。`<100` 时鼠标唤醒瞬态 `0x0E`(99) 仍会按原逻辑被当作读数（与单测一致），未新增特殊过滤。
+  - 真机验证（19:24，重启恢复）：鼠标在充电座上（接收器卡片为全 0，`mouseConnected=false`）时重启 `/Applications/ScyroxBattery.app`。真机在 19:21 连接时曾写入 `lastKnownBattery=100`、`lastKnownBatteryAt=2026-12-19T11:22:17Z`；重启后 `state.json` 显示 `receiverConnected=true`、`mouseConnected=false`、`inferredDockCharging=false`、`hasLastKnownFullBattery=true`、`lastKnownBattery=100`、`displayBattery=100`、`isShowingLastKnownBattery=true`、`statusItemTitle="100%"`，面板显示「可能已充满（推测）」与「100%（上次）」，原图见 `screenshots/popover-v5-restart-docked-full.png`（v1.1.0 的 `docs/screenshots/state-dock-full.png` 已改为演示钩子重新捕获、含「充电与续航」卡片）。
+  - 真机验证（19:24，<100% 重启恢复，种子测试值）：将 `UserDefaults` 临时改为协调者批准的种子值（`lastKnownBattery=70`，取自 16:57 真机实际观测；`lastKnownBatteryAt` 为测试时刻）后在鼠标仍位于充电座时重启 App，日志显示 `restored lastKnownBattery=70`，`state.json` 显示 `receiverConnected=true`、`mouseConnected=false`、`inferredDockCharging=true`、`lastKnownBattery=70`、`displayBattery=70`、`isShowingLastKnownBattery=true`、`statusItemTitle="70%"`，面板显示「可能正在充电（推测）」与「70%（上次）」，原图见 `screenshots/popover-v5-restart-docked.png`（v1.1.0 的 `docs/screenshots/state-dock-inferred.png` 已改为演示钩子重新捕获、含「充电与续航」卡片）。验证后已恢复真机实际持久化的 100% 记录并正常重启，安装的 App 中没有残留种子值。
+  - 持久化实测（19:21）：新版本运行且鼠标在线 100% 时，`defaults read dev.scyroxbattery.menubar` 可见 `lastKnownBattery = 100` 与 `lastKnownBatteryAt`；每次 30 秒轮询到有效读数都会刷新读取时间。`<100` 时鼠标唤醒瞬态 `0x0E`(99) 仍会按原逻辑被当作读数（与单测一致）；v1.1.0 起充电会话的「充后电量」会过滤唤醒后 0.5 秒内的瞬态 99%（`lastKnownBattery` 的既有行为保持不变）。
 - 其他 SCYROX 型号共用同一套 S-center 协议（`protocol.js` 中 VID `0x395A` / `0x2FE3`，PID 奇数为鼠标、偶数为接收器），但本应用只在 V12L Ultra 接收器（`0x0008`）上实测过；其他型号的厂商接口 UsagePage 或报告格式若有差异，可能需要调整匹配条件。
 - 面板中"鼠标设备"显示 `0x395A:0x0009` 是设备卡片原样返回的值，和 products.js 里 V12L Ultra 的 `mousePid: 7` 不一致（可能是本机固件/配对上报差异），不影响电量读取。
 
@@ -299,12 +315,13 @@ Sources/
   MouseGlyphGeometry.swift  鼠标轮廓/滚轮/闪电矢量路径（面板与菜单栏共用）
   HIDController.swift       IOHIDManager/IOHIDDevice 枚举、打开、轮询、通知、唤醒/重插
   DeviceState.swift         状态模型、上次电量持久化（BatteryHistoryStore）与状态行电池图标映射
+  ChargeSession.swift       充电会话状态机、续航估算/格式化、充电记录持久化（ChargeHistoryStore）
   Protocol.swift            64 字节报文构造/校验/解析
-Tests/main.swift            协议解析 / 状态机 / 持久化自测
+Tests/main.swift            协议解析 / 状态机 / 上次电量与充电会话持久化 / 续航估算与格式化自测
 Resources/Info.plist        应用 Info.plist（LSUIElement；版本由 build.sh 从 VERSION 写入）
 Resources/AppIcon.icns      应用图标
 icon/                       图标源文件与生成脚本
-VERSION                     当前版本号（单一来源，当前 1.0.0）
+VERSION                     当前版本号（单一来源，当前 1.1.0）
 build.sh                    构建 + ad-hoc 签名 -> build/ScyroxBattery.app
 test.sh                     运行协议/状态机测试
 scripts/make-dmg.sh         构建并打包校验 dist/ScyroxBattery-<版本>.dmg + SHA256

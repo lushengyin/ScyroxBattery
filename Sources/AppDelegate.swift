@@ -130,6 +130,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             info["popoverWindowFrame"] = ["x": f.origin.x, "y": f.origin.y, "width": f.width, "height": f.height]
         }
 
+        let snapshotNow = Date()
+        let chargeActivity = ChargeActivity.current(for: state)
+        let chargeSummary = ChargeSummary.make(
+            sessions: model.chargeSessions,
+            activity: chargeActivity,
+            currentBattery: state.hasBatteryReading ? state.battery : nil,
+            at: snapshotNow
+        )
+        let iso = ISO8601DateFormatter()
+        switch chargeSummary.phase {
+        case .none: info["chargePhase"] = "none"
+        case .charging: info["chargePhase"] = "charging"
+        case .completed: info["chargePhase"] = "completed"
+        }
+        switch chargeSummary.activity {
+        case .definitive: info["chargeActivity"] = "definitive"
+        case .inferredDock: info["chargeActivity"] = "inferredDock"
+        case .fullStandby: info["chargeActivity"] = "fullStandby"
+        case nil: info["chargeActivity"] = NSNull()
+        }
+        info["chargeSessionActive"] = chargeSummary.phase == .charging
+        info["chargeSessionCount"] = model.chargeSessions.count
+        if let session = chargeSummary.session {
+            info["chargeStartedAt"] = iso.string(from: session.startedAt)
+            info["chargeEndedAt"] = session.endedAt.map { iso.string(from: $0) } ?? NSNull()
+            info["chargeBatteryBefore"] = session.batteryBefore ?? NSNull()
+            info["chargeBatteryAfter"] = session.batteryAfter ?? NSNull()
+            info["chargeIsDefinitive"] = session.isDefinitive
+        } else {
+            info["chargeStartedAt"] = NSNull()
+            info["chargeEndedAt"] = NSNull()
+            info["chargeBatteryBefore"] = NSNull()
+            info["chargeBatteryAfter"] = NSNull()
+            info["chargeIsDefinitive"] = NSNull()
+        }
+        info["chargeUsedSeconds"] = chargeSummary.usedSeconds ?? NSNull()
+        info["chargeElapsedSinceStartSeconds"] = chargeSummary.chargingSeconds ?? NSNull()
+        info["chargeDurationSeconds"] = chargeSummary.chargeDurationSeconds ?? NSNull()
+        info["chargeDropPercent"] = chargeSummary.dropPercent ?? NSNull()
+        info["chargeEstimatedFullRuntimeSeconds"] = chargeSummary.estimatedFullRuntimeSeconds ?? NSNull()
+        if let session = chargeSummary.session {
+            if let endedAt = session.endedAt, chargeSummary.phase == .completed {
+                info["chargeLastTimeText"] = ChargeFormat.relativeDateTime(endedAt, now: snapshotNow)
+            } else {
+                info["chargeLastTimeText"] = NSNull()
+            }
+            if let chargingSeconds = chargeSummary.chargingSeconds {
+                info["chargeElapsedText"] = ChargeFormat.duration(chargingSeconds)
+            } else {
+                info["chargeElapsedText"] = NSNull()
+            }
+            if let used = chargeSummary.usedSeconds {
+                info["chargeUsedText"] = ChargeFormat.duration(used)
+                info["chargeLastDurationText"] = ChargeFormat.chargeRange(start: session.startedAt, end: session.endedAt ?? session.startedAt)
+            } else {
+                info["chargeUsedText"] = NSNull()
+                info["chargeLastDurationText"] = NSNull()
+            }
+            info["chargeBatteryChangeText"] = ChargeFormat.batteryChangeText(
+                after: session.batteryAfter,
+                current: chargeSummary.currentBattery
+            )
+        } else {
+            info["chargeLastTimeText"] = NSNull()
+            info["chargeElapsedText"] = NSNull()
+            info["chargeUsedText"] = NSNull()
+            info["chargeLastDurationText"] = NSNull()
+            info["chargeBatteryChangeText"] = NSNull()
+        }
+        info["chargeEstimateText"] = chargeSummary.phase == .completed
+            ? ChargeFormat.estimateText(chargeSummary.estimatedFullRuntimeSeconds)
+            : NSNull()
+        info["chargeHistory"] = model.chargeSessions.map { session -> [String: Any] in
+            [
+                "startedAt": iso.string(from: session.startedAt),
+                "endedAt": session.endedAt.map { iso.string(from: $0) } ?? NSNull(),
+                "batteryBefore": session.batteryBefore ?? NSNull(),
+                "batteryAfter": session.batteryAfter ?? NSNull(),
+                "isDefinitive": session.isDefinitive,
+            ]
+        }
+
         if let json = try? JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys]) {
             try? json.write(to: URL(fileURLWithPath: dir + "/state.json"))
         }

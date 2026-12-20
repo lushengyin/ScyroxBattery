@@ -180,6 +180,7 @@ struct PopoverView: View {
                 header
                 heroCard
                 statusSection
+                chargeSection
                 deviceSection
                 if let error = state.lastError {
                     errorBanner(error)
@@ -362,6 +363,180 @@ struct PopoverView: View {
                 value: state.receiverConnected ? "已连接" : "未连接",
                 muted: !state.receiverConnected,
                 showDivider: false
+            )
+        }
+    }
+
+    private var chargeSection: some View {
+        TimelineView(.periodic(from: Date(), by: 30)) { context in
+            chargeSectionContent(now: context.date)
+        }
+    }
+
+    @ViewBuilder
+    private func chargeSectionContent(now: Date) -> some View {
+        let summary = ChargeSummary.make(
+            sessions: model.chargeSessions,
+            activity: ChargeActivity.current(for: state),
+            currentBattery: state.hasBatteryReading ? state.battery : nil,
+            at: now
+        )
+        sectionCard(title: "充电与续航") {
+            switch summary.phase {
+            case .charging:
+                chargingChargeRows(summary, now: now)
+            case .completed:
+                completedChargeRows(summary, now: now)
+            case .none:
+                InfoRow(
+                    icon: "clock",
+                    tint: tint(Palette.gray),
+                    title: "上次充电",
+                    value: "暂无记录",
+                    muted: true,
+                    showDivider: false,
+                    helpText: "完成一次充电（鼠标离开充电座或停止充电）后，会自动记录充电时间、已用时长与续航估算"
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chargingChargeRows(_ summary: ChargeSummary, now: Date) -> some View {
+        let isDefinitive = summary.activity?.isDefinitive == true
+        let startText = summary.session.map {
+            ChargeFormat.relativeDateTime($0.startedAt, now: now)
+        } ?? "—"
+        let elapsedText = summary.chargingSeconds.map {
+            ChargeFormat.duration($0)
+        } ?? "—"
+        let sourceText = chargeSourceText(summary.activity)
+        let startHelp: String = {
+            guard let session = summary.session else { return "尚未检测到充电开始时间" }
+            let source = session.isDefinitive ? "真实充电信号" : "推测（无线已断开）"
+            return "开始于 \(ChargeFormat.absoluteDateTime(session.startedAt))（本地时间）· 来源：\(source)"
+        }()
+        InfoRow(
+            icon: isDefinitive ? "bolt.fill" : "bolt",
+            tint: tint(isDefinitive ? Palette.green : Palette.lime),
+            title: "本次充电",
+            value: summary.activity == .fullStandby ? "可能已充满…" : "充电中…",
+            helpText: startHelp
+        )
+        InfoRow(
+            icon: "clock",
+            tint: tint(Palette.purple),
+            title: "开始充电",
+            value: startText,
+            muted: summary.session == nil,
+            helpText: summary.session.map { "本次充电开始于 \(ChargeFormat.absoluteDateTime($0.startedAt))" }
+        )
+        InfoRow(
+            icon: "hourglass",
+            tint: tint(Palette.teal),
+            title: "已充时长",
+            value: elapsedText,
+            muted: summary.chargingSeconds == nil,
+            helpText: "从开始充电到现在经过的时间"
+        )
+        InfoRow(
+            icon: "powerplug.fill",
+            tint: tint(isDefinitive ? Palette.blue : Palette.lime.opacity(0.85)),
+            title: "充电方式",
+            value: sourceText,
+            muted: summary.activity == nil,
+            showDivider: false,
+            helpText: chargeActivityHelp(summary.activity)
+        )
+    }
+
+    private func chargeSourceText(_ activity: ChargeActivity?) -> String {
+        switch activity {
+        case .definitive: return "USB 供电"
+        case .inferredDock: return "底座充电（推测）"
+        case .fullStandby: return "满电待机（推测）"
+        case nil: return "—"
+        }
+    }
+
+    private func chargeActivityHelp(_ activity: ChargeActivity?) -> String? {
+        switch activity {
+        case .definitive:
+            return "鼠标上报了真实充电信号（设备卡片 byte[5] == 1 或 0x20 通知）"
+        case .inferredDock:
+            return "鼠标无线已断开且上次电量未满，可能正在接收器充电座充电（推测）"
+        case .fullStandby:
+            return "鼠标无线已断开且上次电量为 100%，可能已充满或正在充电座充电（推测）"
+        case nil:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private func completedChargeRows(_ summary: ChargeSummary, now: Date) -> some View {
+        if let session = summary.session, let endedAt = session.endedAt {
+            let lastChargeText = ChargeFormat.relativeDateTime(endedAt, now: now)
+            let usedSeconds = summary.usedSeconds ?? 0
+            let durationText = ChargeFormat.chargeRange(start: session.startedAt, end: endedAt)
+            let source = session.isDefinitive ? "真实充电信号" : "底座充电（推测）"
+            let lastChargeHelp = "充电结束于 \(ChargeFormat.absoluteDateTime(endedAt))（本地时间）· 充电时段 \(durationText) · 来源：\(source)"
+            let changeText = ChargeFormat.batteryChangeText(
+                after: session.batteryAfter,
+                current: summary.currentBattery
+            )
+            let changeHelp: String = {
+                if session.batteryAfter == nil {
+                    return "尚未收到充电结束后的有效电量读数（唤醒瞬间的 99% 瞬态读数会被忽略）"
+                }
+                if let current = summary.currentBattery {
+                    return "上次充电结束时 \(session.batteryAfter!)% → 当前 \(current)%"
+                }
+                return "上次充电结束后的首次有效读数：\(session.batteryAfter!)%（当前鼠标未联网，无实时电量）"
+            }()
+            let estimateText = ChargeFormat.estimateText(summary.estimatedFullRuntimeSeconds)
+            let estimateHelp: String = {
+                if let runtime = summary.estimatedFullRuntimeSeconds, let drop = summary.dropPercent {
+                    return "按已使用 \(ChargeFormat.duration(usedSeconds)) 耗电 \(drop)% 线性估算满电可用约 \(ChargeFormat.roundedDuration(runtime))；仅为粗略估算，实际续航随使用强度变化"
+                }
+                return ChargeFormat.insufficientEstimateHelp(summary.insufficientReason)
+            }()
+            InfoRow(
+                icon: "clock",
+                tint: tint(Palette.lime),
+                title: "上次充电",
+                value: lastChargeText,
+                helpText: lastChargeHelp
+            )
+            InfoRow(
+                icon: "timer",
+                tint: tint(Palette.teal),
+                title: "充电时长",
+                value: durationText,
+                helpText: "上次充电从开始到结束的时长（结束时间为鼠标离开充电座或停止充电的时间）"
+            )
+            InfoRow(
+                icon: "hourglass",
+                tint: tint(Palette.purple),
+                title: "已使用",
+                value: ChargeFormat.duration(usedSeconds),
+                helpText: "自上次充电结束（\(lastChargeText)）起经过的时间"
+            )
+            InfoRow(
+                icon: "battery.75",
+                tint: tint(batteryRowTint),
+                title: "电量变化",
+                value: changeText,
+                muted: session.batteryAfter == nil && summary.currentBattery == nil,
+                helpText: changeHelp
+            )
+            InfoRow(
+                icon: "speedometer",
+                tint: tint(summary.estimatedFullRuntimeSeconds == nil ? Palette.gray : Palette.lime),
+                title: "续航估算",
+                value: estimateText,
+                muted: summary.estimatedFullRuntimeSeconds == nil,
+                showDivider: false,
+                helpText: estimateHelp
             )
         }
     }
