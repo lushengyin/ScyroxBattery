@@ -415,13 +415,13 @@ if let s = definitiveTracker.sessions.first {
     check(s.batteryBefore == 68 && s.batteryAfter == nil, "definitive session records battery before charge")
     check(s.isDefinitive, "definitive session is marked definitive")
 }
-let tCont = chargeT0.addingTimeInterval(300)
+let tCont = chargeT0.addingTimeInterval(30)
 let liveCharging72 = chargeState(mouse: true, battery: 72, charging: true, usbPower: true, lastUpdate: tCont)
 definitiveTracker.update(with: liveCharging72, at: tCont)
 check(definitiveTracker.sessions.count == 1, "continuing charging does not create a new session")
 check(definitiveTracker.sessions[0].startedAt == chargeT0, "continuing charging keeps original start time")
 check(definitiveTracker.sessions[0].lastSeenAt == tCont, "continuing charging refreshes lastSeenAt")
-let tStop = chargeT0.addingTimeInterval(600)
+let tStop = chargeT0.addingTimeInterval(60)
 let liveStopped75 = chargeState(mouse: true, battery: 75, lastUpdate: tStop)
 check(definitiveTracker.update(with: liveStopped75, at: tStop), "charging stop closes the session")
 if let s = definitiveTracker.sessions.first {
@@ -438,41 +438,61 @@ definitive99Tracker.update(with: chargeState(mouse: true, battery: 99, charging:
 definitive99Tracker.update(with: chargeState(mouse: true, battery: 99, lastUpdate: chargeT0.addingTimeInterval(1)), at: chargeT0.addingTimeInterval(1))
 check(definitive99Tracker.sessions[0].batteryAfter == 99, "definitive stop accepts 99% immediately (no reconnect)")
 
-// Inferred dock session: start from last known battery, repeated polls,
-// reconnect end, transient 99 filtering, first real reading as after.
+// Unobserved gap during definitive charging (system sleep / app quit / no
+// data) is never counted: previous session ends at its last seen moment and a
+// new session starts when charging is observed again.
+var gapTracker = ChargeTracker()
+let gapStart = Date(timeIntervalSince1970: 1_800_150_000)
+gapTracker.update(with: chargeState(mouse: true, battery: 40, charging: true, usbPower: true, lastUpdate: gapStart), at: gapStart)
+let gapPollAt = gapStart.addingTimeInterval(30)
+gapTracker.update(with: chargeState(mouse: true, battery: 45, charging: true, usbPower: true, lastUpdate: gapPollAt), at: gapPollAt)
+let gapBeforeSleep = gapStart.addingTimeInterval(60)
+gapTracker.update(with: chargeState(mouse: true, battery: 45, charging: true, usbPower: true, lastUpdate: gapBeforeSleep), at: gapBeforeSleep)
+let gapAfterSleep = gapBeforeSleep.addingTimeInterval(8 * 3600)
+check(
+    gapTracker.update(with: chargeState(mouse: true, battery: 70, charging: true, usbPower: true, lastUpdate: gapAfterSleep), at: gapAfterSleep),
+    "resuming definitive charging after a long gap creates a new session"
+)
+check(gapTracker.sessions.count == 2, "long no-data gap splits the charging session")
+if gapTracker.sessions.count == 2 {
+    check(gapTracker.sessions[0].endedAt == gapBeforeSleep, "pre-gap session ends at its last observed moment")
+    check(gapTracker.sessions[1].startedAt == gapAfterSleep && gapTracker.sessions[1].endedAt == nil, "post-gap session starts at resume")
+    check(gapTracker.sessions[1].batteryBefore == 70, "post-gap session records fresh before battery")
+}
+
+// Inferred dock interval: link down is indistinguishable from sleep, so it
+// only becomes a session once reconnect proves the battery actually rose.
 var dockTracker = ChargeTracker()
 let dockStart = Date(timeIntervalSince1970: 1_800_200_000)
 let dockLive = chargeState(mouse: false, lastKnown: 60, inferred: true, lastUpdate: dockStart)
-check(dockTracker.update(with: dockLive, at: dockStart), "inferred dock start records a session")
-if let s = dockTracker.sessions.first {
-    check(s.startedAt == dockStart && s.endedAt == nil, "inferred session starts at dock time")
-    check(s.batteryBefore == 60 && s.batteryAfter == nil, "inferred session records last known battery before")
-    check(!s.isDefinitive, "inferred session is not definitive")
-}
+check(!dockTracker.update(with: dockLive, at: dockStart), "inferred dock start creates no tracked session")
+check(dockTracker.sessions.isEmpty, "inferred dock interval is pending, not a session")
+check(dockTracker.hasPendingDockInference, "inferred dock interval is tracked as pending")
 let dockPollAt = dockStart.addingTimeInterval(30)
 var dockLivePoll = dockLive
 dockLivePoll.lastUpdate = dockPollAt
 dockTracker.update(with: dockLivePoll, at: dockPollAt)
-check(dockTracker.sessions.count == 1 && dockTracker.sessions[0].lastSeenAt == dockPollAt, "repeated dock polls continue same session")
+check(dockTracker.sessions.isEmpty, "repeated dock polls still do not accumulate charging time")
 let dockReconnectAt = dockStart.addingTimeInterval(1800)
 let reconnectNoBattery = chargeState(mouse: true, battery: nil, lastUpdate: dockReconnectAt)
-check(dockTracker.update(with: reconnectNoBattery, at: dockReconnectAt), "wireless reconnect ends inferred session")
-check(dockTracker.sessions.count == 1, "reconnect does not create a new session")
-if let s = dockTracker.sessions.first {
-    check(s.startedAt == dockStart && s.endedAt == dockReconnectAt, "inferred session ends when mouse reconnects")
-    check(s.endedByReconnect, "reconnect end is flagged")
-    check(s.batteryAfter == nil, "no after battery before first live reading")
-}
+dockTracker.update(with: reconnectNoBattery, at: dockReconnectAt)
+check(dockTracker.sessions.isEmpty && dockTracker.hasPendingDockInference, "reconnect waits for a reading before confirming")
 dockTracker.update(
     with: chargeState(mouse: true, battery: 99, lastUpdate: dockReconnectAt.addingTimeInterval(0.1)),
     at: dockReconnectAt.addingTimeInterval(0.1)
 )
-check(dockTracker.sessions[0].batteryAfter == nil, "transient 99% within wake window is ignored")
+check(dockTracker.sessions.isEmpty, "transient 99% within wake window is ignored and does not confirm")
 dockTracker.update(
-    with: chargeState(mouse: true, battery: 55, lastUpdate: dockReconnectAt.addingTimeInterval(0.35)),
+    with: chargeState(mouse: true, battery: 65, lastUpdate: dockReconnectAt.addingTimeInterval(0.35)),
     at: dockReconnectAt.addingTimeInterval(0.35)
 )
-check(dockTracker.sessions[0].batteryAfter == 55, "real reading after transient 99% becomes batteryAfter")
+check(dockTracker.sessions.count == 1, "battery gain after reconnect confirms the inferred dock session")
+if let s = dockTracker.sessions.first {
+    check(s.startedAt == dockStart && s.endedAt == dockReconnectAt, "inferred session spans link-down to reconnect")
+    check(s.batteryBefore == 60 && s.batteryAfter == 65, "inferred session records before/after battery")
+    check(!s.isDefinitive && s.endedByReconnect, "confirmed inferred session is flagged inferred + reconnect")
+}
+check(!dockTracker.hasPendingDockInference, "pending cleared after confirmation")
 
 // If 99% persists past the wake window (e.g. genuinely 99%), it is accepted.
 var dock99Tracker = ChargeTracker()
@@ -483,101 +503,186 @@ dock99Tracker.update(
     with: chargeState(mouse: true, battery: 99, lastUpdate: end99At.addingTimeInterval(0.75)),
     at: end99At.addingTimeInterval(0.75)
 )
-check(dock99Tracker.sessions[0].batteryAfter == 99, "99% accepted after wake window")
+check(dock99Tracker.sessions.count == 1 && dock99Tracker.sessions[0].batteryAfter == 99, "99% accepted after wake window when battery rose")
 
-// Full-battery standby (100% last known) counts as a charge session.
+// Sleep / idle interval: battery unchanged or lower after a long link-down
+// period must be discarded and must not become "上次充电".
+var sleepTracker = ChargeTracker()
+let sleepStart = chargeDate(2026, 12, 22, 18, 5)
+sleepTracker.update(with: chargeState(mouse: false, lastKnown: 55, inferred: true, lastUpdate: sleepStart), at: sleepStart)
+let sleepReconnect = chargeDate(2026, 12, 23, 18, 42)
+// Simulate the app polling blank cards all night while the mouse sleeps.
+var sleepPollAt = sleepStart
+for _ in 0..<6 {
+    sleepPollAt = sleepPollAt.addingTimeInterval(3 * 3600)
+    sleepTracker.update(
+        with: chargeState(mouse: false, lastKnown: 55, inferred: true, lastUpdate: sleepPollAt),
+        at: sleepPollAt
+    )
+}
+sleepTracker.update(with: chargeState(mouse: true, battery: nil, lastUpdate: sleepReconnect), at: sleepReconnect)
+sleepTracker.update(
+    with: chargeState(mouse: true, battery: 35, lastUpdate: sleepReconnect.addingTimeInterval(0.35)),
+    at: sleepReconnect.addingTimeInterval(0.35)
+)
+check(sleepTracker.sessions.isEmpty, "sleep/idle interval with lower battery is discarded (not a charge)")
+check(!sleepTracker.hasPendingDockInference, "discarded sleep interval clears pending inference")
+
+var equalBatteryTracker = ChargeTracker()
+equalBatteryTracker.update(with: chargeState(mouse: false, lastKnown: 60, inferred: true, lastUpdate: dockStart), at: dockStart)
+equalBatteryTracker.update(with: chargeState(mouse: true, battery: 60, lastUpdate: dockStart.addingTimeInterval(30)), at: dockStart.addingTimeInterval(30))
+check(equalBatteryTracker.sessions.isEmpty, "unchanged battery after link-down is discarded")
+
+var unknownDockBeforeTracker = ChargeTracker()
+unknownDockBeforeTracker.update(with: chargeState(mouse: false, lastKnown: nil, inferred: true, lastUpdate: dockStart), at: dockStart)
+unknownDockBeforeTracker.update(with: chargeState(mouse: true, battery: 70, lastUpdate: dockStart.addingTimeInterval(30)), at: dockStart.addingTimeInterval(30))
+check(unknownDockBeforeTracker.sessions.isEmpty, "inferred interval without before battery is discarded")
+
+// An inferred interval exceeding the plausible duration cap is discarded even
+// if the battery rose (e.g. a docked mouse left for more than 12 hours).
+var longDockTracker = ChargeTracker()
+longDockTracker.update(with: chargeState(mouse: false, lastKnown: 20, inferred: true, lastUpdate: dockStart), at: dockStart)
+longDockTracker.update(with: chargeState(mouse: true, battery: 90, lastUpdate: dockStart.addingTimeInterval(18 * 3600)), at: dockStart.addingTimeInterval(18 * 3600))
+check(longDockTracker.sessions.isEmpty, "inferred interval longer than 12h is discarded as implausible")
+
+// Cross-midnight dock charge (23:40 -> 00:20) is recorded with correct dates/duration.
+var crossDayTracker = ChargeTracker()
+let crossStart = chargeDate(2026, 12, 22, 23, 40)
+crossDayTracker.update(with: chargeState(mouse: false, lastKnown: 40, inferred: true, lastUpdate: crossStart), at: crossStart)
+let crossEnd = chargeDate(2026, 12, 23, 0, 20)
+crossDayTracker.update(with: chargeState(mouse: true, battery: 46, lastUpdate: crossEnd), at: crossEnd)
+check(crossDayTracker.sessions.count == 1, "cross-midnight dock charge recorded")
+if let s = crossDayTracker.sessions.first {
+    check(s.startedAt == crossStart && s.endedAt == crossEnd, "cross-midnight session keeps exact timestamps")
+    check(s.endedAt!.timeIntervalSince(s.startedAt) == 2400, "cross-midnight session duration is 40 minutes")
+    check(s.batteryBefore == 40 && s.batteryAfter == 46, "cross-midnight session battery change")
+}
+
+// Full-battery standby (100% last known) is only a guess and never starts a
+// charge session. If an inferred interval reaches 100% while offline, the
+// pending interval is confirmed with batteryAfter = 100.
 var fullTracker = ChargeTracker()
 let fullStart = Date(timeIntervalSince1970: 1_800_300_000)
-check(fullTracker.update(with: chargeState(mouse: false, lastKnown: 100, lastUpdate: fullStart), at: fullStart), "full standby starts a session")
-if let s = fullTracker.sessions.first {
-    check(s.batteryBefore == 100 && !s.isDefinitive && s.endedAt == nil, "full standby session records 100 and is inferred")
-}
+check(!fullTracker.update(with: chargeState(mouse: false, lastKnown: 100, lastUpdate: fullStart), at: fullStart), "full standby starts no session")
+check(fullTracker.sessions.isEmpty && !fullTracker.hasPendingDockInference, "full standby is not a pending session")
 let fullReconnectAt = fullStart.addingTimeInterval(900)
-let fullLive = chargeState(mouse: true, battery: 100, lastUpdate: fullReconnectAt)
-fullTracker.update(with: fullLive, at: fullReconnectAt)
-if let s = fullTracker.sessions.first {
-    check(s.endedAt == fullReconnectAt && s.batteryAfter == 100, "full standby ends on reconnect with after battery")
-}
+check(!fullTracker.update(with: chargeState(mouse: true, battery: 100, lastUpdate: fullReconnectAt), at: fullReconnectAt), "full standby reconnect creates no session")
+check(fullTracker.sessions.isEmpty, "full standby history stays empty")
+
+var fullReachedTracker = ChargeTracker()
+fullReachedTracker.update(with: chargeState(mouse: false, lastKnown: 60, inferred: true, lastUpdate: fullStart), at: fullStart)
+var reachedFullState = chargeState(mouse: false, lastKnown: 100, inferred: true, lastUpdate: fullStart.addingTimeInterval(600))
+reachedFullState.lastKnownBattery = 100
+reachedFullState.inferredDockCharging = false
+check(fullReachedTracker.update(with: reachedFullState, at: fullStart.addingTimeInterval(600)), "reaching 100% while offline confirms pending dock interval")
+if let s = fullReachedTracker.sessions.first {
+    check(s.startedAt == fullStart && s.endedAt == fullStart.addingTimeInterval(600), "reached-100% session timing")
+    check(s.batteryBefore == 60 && s.batteryAfter == 100 && !s.isDefinitive, "reached-100% session records 60 -> 100 inferred")
+} else { check(false, "reached-100% session exists") }
 
 // Unknown battery at start: definitive signal with no reading stores nil before.
 var unknownStartTracker = ChargeTracker()
 unknownStartTracker.update(with: chargeState(mouse: true, battery: nil, charging: true, usbPower: true, lastUpdate: chargeT0), at: chargeT0)
 check(unknownStartTracker.sessions.count == 1 && unknownStartTracker.sessions[0].batteryBefore == nil, "unknown battery at charge start is stored as nil")
 check(unknownStartTracker.sessions[0].isDefinitive, "definitive unknown-battery session still definitive")
-// And unknown battery with link down never infers / never starts.
 var unknownDockTracker = ChargeTracker()
 check(!unknownDockTracker.update(with: chargeState(mouse: false, lastKnown: nil, inferred: false, lastUpdate: chargeT0), at: chargeT0), "unknown battery dock does not start a session")
+check(!unknownDockTracker.hasPendingDockInference, "unknown battery dock does not create pending inference")
 
-// Debounce: quick undock/re-dock within 5s continues the same session.
+// Debounce: quick undock/re-dock within 5s merges validated inferred sessions.
 var debounceTracker = ChargeTracker()
 let d0 = Date(timeIntervalSince1970: 1_800_400_000)
 debounceTracker.update(with: chargeState(mouse: false, lastKnown: 50, inferred: true, lastUpdate: d0), at: d0)
 let dEnd1 = d0.addingTimeInterval(600)
-debounceTracker.update(with: chargeState(mouse: true, battery: nil, lastUpdate: dEnd1), at: dEnd1)
-check(debounceTracker.sessions[0].endedAt == dEnd1, "precondition: session ended before quick re-dock")
+debounceTracker.update(with: chargeState(mouse: true, battery: 56, lastUpdate: dEnd1), at: dEnd1)
+check(debounceTracker.sessions.count == 1 && debounceTracker.sessions[0].endedAt == dEnd1, "precondition: first dock session confirmed")
 let dRedock = dEnd1.addingTimeInterval(2)
-debounceTracker.update(with: chargeState(mouse: false, lastKnown: 55, inferred: true, lastUpdate: dRedock), at: dRedock)
+debounceTracker.update(with: chargeState(mouse: false, lastKnown: 56, inferred: true, lastUpdate: dRedock), at: dRedock)
+let dEnd2 = dRedock.addingTimeInterval(300)
+check(debounceTracker.update(with: chargeState(mouse: true, battery: 58, lastUpdate: dEnd2), at: dEnd2), "quick re-dock merge mutates existing completed session")
 check(debounceTracker.sessions.count == 1, "quick re-dock merges into same session")
 if let s = debounceTracker.sessions.first {
-    check(s.startedAt == d0 && s.endedAt == nil, "merged session keeps original start and is open")
-    check(s.batteryAfter == nil, "merged session clears pending after battery")
+    check(s.startedAt == d0 && s.endedAt == dEnd2, "merged session keeps original start and extends end")
+    check(s.batteryAfter == 58, "merged session updates after battery")
     check(s.batteryBefore == 50, "merged session keeps original before battery")
 }
-let dEnd2 = dRedock.addingTimeInterval(300)
-debounceTracker.update(with: chargeState(mouse: true, battery: nil, lastUpdate: dEnd2), at: dEnd2)
 let dRedockLate = dEnd2.addingTimeInterval(6)
-debounceTracker.update(with: chargeState(mouse: false, lastKnown: 70, inferred: true, lastUpdate: dRedockLate), at: dRedockLate)
+debounceTracker.update(with: chargeState(mouse: false, lastKnown: 58, inferred: true, lastUpdate: dRedockLate), at: dRedockLate)
+let dEnd3 = dRedockLate.addingTimeInterval(300)
+check(debounceTracker.update(with: chargeState(mouse: true, battery: 62, lastUpdate: dEnd3), at: dEnd3), "re-dock after debounce window creates a new session")
 check(debounceTracker.sessions.count == 2, "re-dock after debounce window starts a new session")
 if debounceTracker.sessions.count == 2 {
     check(debounceTracker.sessions[0].endedAt == dEnd2, "previous session stays ended")
-    check(debounceTracker.sessions[1].startedAt == dRedockLate && debounceTracker.sessions[1].batteryBefore == 70, "new session records its own start/before")
+    check(debounceTracker.sessions[1].startedAt == dRedockLate && debounceTracker.sessions[1].batteryBefore == 58 && debounceTracker.sessions[1].batteryAfter == 62, "new session records its own start/before/after")
 }
 
-// Definitive signal appearing mid-session upgrades inferred -> definitive.
+// Definitive signal appearing after an inferred guess starts a real session
+// at the moment the real signal is observed (the unconfirmed guess is dropped).
 var upgradeTracker = ChargeTracker()
 upgradeTracker.update(with: chargeState(mouse: false, lastKnown: 60, inferred: true, lastUpdate: d0), at: d0)
 upgradeTracker.update(with: chargeState(mouse: true, battery: 61, charging: true, usbPower: true, lastUpdate: d0.addingTimeInterval(60)), at: d0.addingTimeInterval(60))
-check(upgradeTracker.sessions.count == 1 && upgradeTracker.sessions[0].isDefinitive, "definitive signal upgrades an active inferred session")
-check(upgradeTracker.sessions[0].batteryBefore == 60 && upgradeTracker.sessions[0].startedAt == d0, "upgrade keeps start time and before battery")
+check(upgradeTracker.sessions.count == 1 && upgradeTracker.sessions[0].isDefinitive, "definitive signal starts definitive session")
+check(upgradeTracker.sessions[0].startedAt == d0.addingTimeInterval(60) && upgradeTracker.sessions[0].batteryBefore == 61, "definitive session starts when real signal is observed")
+check(!upgradeTracker.hasPendingDockInference, "definitive signal clears pending dock guess")
 
 // Provisional restored inference (no fresh lastUpdate) must not create a
 // spurious charge session before the first device card reply arrives.
 var provisionalTracker = ChargeTracker()
 let provisional = chargeState(mouse: false, lastKnown: 95, inferred: true, lastUpdate: nil)
 check(!provisionalTracker.update(with: provisional, at: d0), "provisional restored inference starts no session")
-check(provisionalTracker.sessions.isEmpty, "provisional restored inference leaves history empty")
+check(provisionalTracker.sessions.isEmpty && !provisionalTracker.hasPendingDockInference, "provisional restored inference leaves history and pending empty")
 var observedBlank = provisional
 observedBlank.lastUpdate = d0.addingTimeInterval(0.2)
-check(provisionalTracker.update(with: observedBlank, at: d0.addingTimeInterval(0.2)), "first observed blank card starts inferred session")
-check(provisionalTracker.sessions.count == 1 && provisionalTracker.sessions[0].batteryBefore == 95, "observed blank card session records restored last battery")
-// A restored inferred state followed immediately by a live card must not
-// create/leave a spurious session (relaunch with mouse online).
+check(!provisionalTracker.update(with: observedBlank, at: d0.addingTimeInterval(0.2)), "first observed blank card still creates no tracked session")
+check(provisionalTracker.sessions.isEmpty && provisionalTracker.hasPendingDockInference, "observed blank card only starts pending inference")
 var provisionalLiveTracker = ChargeTracker()
 provisionalLiveTracker.update(with: provisional, at: d0)
 let liveObserved = chargeState(mouse: true, battery: 95, lastUpdate: d0.addingTimeInterval(0.1))
 check(!provisionalLiveTracker.update(with: liveObserved, at: d0.addingTimeInterval(0.1)), "live card after provisional state creates no session")
 check(provisionalLiveTracker.sessions.isEmpty, "no spurious session on relaunch with mouse online")
 
-// App relaunch while charging: persisted active session continues with its original start.
+// App relaunch while definitively charging: a short offline gap continues the
+// session; a long gap splits so the unobserved interval is not counted.
 let restartT0 = Date(timeIntervalSince1970: 1_800_500_000)
 let persistedActive = ChargeSession(
     startedAt: restartT0,
     endedAt: nil,
     batteryBefore: 42,
     batteryAfter: nil,
-    isDefinitive: false,
+    isDefinitive: true,
     lastSeenAt: restartT0.addingTimeInterval(600)
 )
 var restartTracker = ChargeTracker(sessions: [persistedActive])
 check(restartTracker.activeSession?.startedAt == restartT0, "restored active session is open")
-let restartObserved = restartT0.addingTimeInterval(900)
-check(restartTracker.update(with: chargeState(mouse: false, lastKnown: 42, inferred: true, lastUpdate: restartObserved), at: restartObserved), "relaunch observes charging continues")
-check(restartTracker.sessions.count == 1, "relaunch mid-charge does not create a new session")
+let restartObserved = restartT0.addingTimeInterval(660)
+check(restartTracker.update(with: chargeState(mouse: true, battery: 42, charging: true, usbPower: true, lastUpdate: restartObserved), at: restartObserved), "relaunch observes charging continues")
+check(restartTracker.sessions.count == 1, "relaunch mid-charge within gap tolerance does not create a new session")
 if let s = restartTracker.sessions.first {
     check(s.startedAt == restartT0, "relaunch mid-charge keeps original start time")
     check(s.endedAt == nil && s.lastSeenAt == restartObserved, "relaunch mid-charge keeps session open and refreshes lastSeen")
     check(s.batteryBefore == 42, "relaunch mid-charge keeps before battery")
 }
+
+var restartLongGapTracker = ChargeTracker(sessions: [persistedActive])
+let restartLongAt = restartT0.addingTimeInterval(3600)
+check(restartLongGapTracker.update(with: chargeState(mouse: true, battery: 42, charging: true, usbPower: true, lastUpdate: restartLongAt), at: restartLongAt), "long relaunch gap splits session")
+check(restartLongGapTracker.sessions.count == 2, "long relaunch gap creates new session")
+if restartLongGapTracker.sessions.count == 2 {
+    check(restartLongGapTracker.sessions[0].endedAt == persistedActive.lastSeenAt, "pre-gap session ends at persisted lastSeenAt")
+    check(restartLongGapTracker.sessions[1].startedAt == restartLongAt, "new session starts at relaunch observation")
+}
+
+// An open inferred session loaded from disk is never trusted.
+let staleInferredActive = ChargeSession(
+    startedAt: restartT0,
+    endedAt: nil,
+    batteryBefore: 55,
+    batteryAfter: nil,
+    isDefinitive: false,
+    lastSeenAt: restartT0.addingTimeInterval(600)
+)
+let inferredLoadedTracker = ChargeTracker(sessions: [staleInferredActive])
+check(inferredLoadedTracker.sessions.isEmpty && inferredLoadedTracker.activeSession == nil, "open inferred session is dropped on load")
 
 // Intermediate unobserved states during restore must not close an active session.
 var restartIntermediateTracker = ChargeTracker(sessions: [persistedActive])
@@ -595,25 +700,34 @@ restartStoppedTracker.update(
 if let s = restartStoppedTracker.sessions.first {
     check(s.endedAt == restartT0.addingTimeInterval(600), "restored active session closes at lastSeenAt when relaunch sees no charging")
     check(s.batteryAfter == 38, "restored session fills batteryAfter from relaunch reading")
-    check(s.endedByReconnect, "restored session closed with mouse online is marked reconnect")
+    check(!s.endedByReconnect, "restored definitive session closed while linked is not marked reconnect")
 } else { check(false, "restored session still exists") }
 
-// Receiver disconnected while charging ends the session; a later live reading
-// fills batteryAfter without moving endedAt.
+// Receiver disconnected while charging ends the session at the last observed
+// moment; a later live reading fills batteryAfter without moving endedAt.
 var receiverLossTracker = ChargeTracker()
 let lossStart = Date(timeIntervalSince1970: 1_800_600_000)
-receiverLossTracker.update(with: chargeState(mouse: false, lastKnown: 64, inferred: true, lastUpdate: lossStart), at: lossStart)
-let lossAt = lossStart.addingTimeInterval(300)
+receiverLossTracker.update(with: chargeState(mouse: true, battery: 64, charging: true, usbPower: true, lastUpdate: lossStart), at: lossStart)
+let lossPollAt = lossStart.addingTimeInterval(30)
+receiverLossTracker.update(with: chargeState(mouse: true, battery: 66, charging: true, usbPower: true, lastUpdate: lossPollAt), at: lossPollAt)
+let lossAt = lossStart.addingTimeInterval(60)
 check(receiverLossTracker.update(with: chargeState(receiver: false, mouse: false, lastKnown: nil, lastUpdate: lossAt), at: lossAt), "receiver disconnect closes active session")
 if let s = receiverLossTracker.sessions.first {
     check(s.endedAt == lossAt && s.batteryAfter == nil && !s.endedByReconnect, "receiver disconnect ends at disconnect time")
 }
 let lossBackAt = lossAt.addingTimeInterval(120)
-receiverLossTracker.update(with: chargeState(mouse: true, battery: 52, lastUpdate: lossBackAt), at: lossBackAt)
+receiverLossTracker.update(with: chargeState(mouse: true, battery: 72, lastUpdate: lossBackAt), at: lossBackAt)
 if let s = receiverLossTracker.sessions.first {
-    check(s.batteryAfter == 52, "later live reading fills after battery after receiver loss")
+    check(s.batteryAfter == 72, "later live reading fills after battery after receiver loss")
     check(s.endedAt == lossAt, "endedAt is not moved by later reading")
 }
+
+// Receiver disconnect while an inferred dock interval is only pending discards it.
+var pendingLossTracker = ChargeTracker()
+pendingLossTracker.update(with: chargeState(mouse: false, lastKnown: 64, inferred: true, lastUpdate: lossStart), at: lossStart)
+check(pendingLossTracker.hasPendingDockInference, "precondition: pending dock inference active")
+check(!pendingLossTracker.update(with: chargeState(receiver: false, mouse: false, lastKnown: nil, lastUpdate: lossAt), at: lossAt), "receiver disconnect discards pending inference without a session")
+check(pendingLossTracker.sessions.isEmpty && !pendingLossTracker.hasPendingDockInference, "no phantom session on receiver loss")
 
 // Touch active on quit updates lastSeenAt for restored-active logic.
 var touchTracker = ChargeTracker()
@@ -625,10 +739,31 @@ check(!touchTracker.touchActive(at: touchStart.addingTimeInterval(45)), "touchAc
 var noActiveTouch = ChargeTracker()
 check(!noActiveTouch.touchActive(at: touchStart), "touchActive without active session is no-op")
 
-// Real-capture integration: dock blank card -> inferred session -> wireless on
-// -> transient 99 notification ignored -> real 55% notification accepted.
+// System sleep: the active session is pinned at the sleep moment and the
+// asleep interval is excluded when the receiver comes back after wake.
+var sleepSystemTracker = ChargeTracker()
+sleepSystemTracker.update(with: chargeState(mouse: true, battery: 70, charging: true, usbPower: true, lastUpdate: touchStart), at: touchStart)
+let sleepAt = touchStart.addingTimeInterval(3600)
+check(sleepSystemTracker.suspendForSystemSleep(at: sleepAt), "system sleep pins active session to sleep time")
+check(sleepSystemTracker.sessions[0].lastSeenAt == sleepAt, "system sleep updates lastSeenAt")
+let wakeAt = sleepAt.addingTimeInterval(8 * 3600)
+sleepSystemTracker.update(with: chargeState(receiver: false, mouse: false, lastKnown: nil, lastUpdate: wakeAt), at: wakeAt)
+if let s = sleepSystemTracker.sessions.first {
+    check(s.endedAt == sleepAt, "system sleep interval is not counted; session ends at sleep time")
+    check(s.endedAt!.timeIntervalSince(s.startedAt) == 3600, "sleep session duration is only observed charging time")
+} else { check(false, "sleep session exists") }
+
+// A pending dock inference is dropped on system sleep (cannot be verified).
+var pendingSleepTracker = ChargeTracker()
+pendingSleepTracker.update(with: chargeState(mouse: false, lastKnown: 60, inferred: true, lastUpdate: touchStart), at: touchStart)
+check(pendingSleepTracker.hasPendingDockInference, "precondition: pending inference before system sleep")
+pendingSleepTracker.suspendForSystemSleep(at: touchStart.addingTimeInterval(600))
+check(!pendingSleepTracker.hasPendingDockInference && pendingSleepTracker.sessions.isEmpty, "system sleep drops unconfirmed pending inference")
+
+// Real-capture integration: live 50% -> dock blank card -> wireless on ->
+// transient 99 notification ignored -> real 55% notification confirms dock charge.
 let integrationBase = Date(timeIntervalSince1970: 1_800_800_000)
-var integrationState = makeLiveState(battery: 60)
+var integrationState = makeLiveState(battery: 50)
 integrationState.lastUpdate = integrationBase
 var integrationTracker = ChargeTracker()
 integrationTracker.update(with: integrationState, at: integrationBase)
@@ -636,21 +771,24 @@ check(integrationTracker.sessions.isEmpty, "integration: live non-charging state
 applyBlankCard(&integrationState)
 let integrationDock = integrationBase.addingTimeInterval(60)
 integrationState.lastUpdate = integrationDock
-check(integrationTracker.update(with: integrationState, at: integrationDock), "integration: blank card starts inferred session")
-check(integrationTracker.sessions.count == 1 && integrationTracker.sessions[0].batteryBefore == 60, "integration: inferred session before battery 60")
+check(!integrationTracker.update(with: integrationState, at: integrationDock), "integration: blank card only starts pending inference")
+check(integrationTracker.sessions.isEmpty && integrationTracker.hasPendingDockInference, "integration: pending dock inference active")
 let integrationReconnect = integrationBase.addingTimeInterval(1200)
 applyWirelessOn(&integrationState)
 integrationState.lastUpdate = integrationReconnect
 integrationTracker.update(with: integrationState, at: integrationReconnect)
-check(integrationTracker.sessions[0].endedAt == integrationReconnect && integrationTracker.sessions[0].batteryAfter == nil, "integration: wireless on ends session")
+check(integrationTracker.sessions.isEmpty, "integration: wireless on ends pending but waits for reading")
 integrationState.applyBatteryNotification(99)
 integrationState.lastUpdate = integrationReconnect.addingTimeInterval(0.1)
 integrationTracker.update(with: integrationState, at: integrationReconnect.addingTimeInterval(0.1))
-check(integrationTracker.sessions[0].batteryAfter == nil, "integration: transient 0x0E 99 ignored")
+check(integrationTracker.sessions.isEmpty, "integration: transient 0x0E 99 ignored")
 integrationState.applyBatteryNotification(55)
 integrationState.lastUpdate = integrationReconnect.addingTimeInterval(0.35)
 integrationTracker.update(with: integrationState, at: integrationReconnect.addingTimeInterval(0.35))
-check(integrationTracker.sessions[0].batteryAfter == 55, "integration: real 0x0E 55 recorded as after")
+check(integrationTracker.sessions.count == 1 && integrationTracker.sessions[0].batteryAfter == 55, "integration: real 0x0E 55 confirms and records after")
+if let s = integrationTracker.sessions.first {
+    check(s.batteryBefore == 50 && s.startedAt == integrationDock && s.endedAt == integrationReconnect, "integration: session spans blank-card dock to wireless reconnect")
+}
 
 // Persistence roundtrip / sanitize / cap / clear.
 let chargeSuiteName = "dev.scyroxbattery.menubar.charge-tests.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)"
@@ -706,7 +844,8 @@ let capped = chargeStore.load()
 check(capped.count == 10, "charge history capped at 10 sessions")
 check(capped.first?.startedAt == manySessions[2].startedAt && capped.last?.startedAt == manySessions[11].startedAt, "cap keeps the 10 most recent sessions")
 
-// Invalid battery values are sanitized; older open sessions are closed; corrupt data ignored.
+// Sanitize: invalid batteries, older open sessions, unconfirmed/sleep inferred
+// sessions, absurd durations and open inferred sessions are cleaned up.
 let messy = ChargeSession(
     startedAt: chargeDate(2026, 12, 20, 10, 0),
     endedAt: nil,
@@ -723,10 +862,64 @@ let later = ChargeSession(
 )
 chargeStore.save([messy, later])
 let sanitizedLoaded = chargeStore.load()
-check(sanitizedLoaded.count == 2, "sanitize keeps sessions")
-check(sanitizedLoaded[0].batteryBefore == nil && sanitizedLoaded[0].batteryAfter == nil, "invalid persisted batteries are cleared")
-check(sanitizedLoaded[0].endedAt == later.startedAt, "older open session is closed at next session start")
-check(sanitizedLoaded[1].endedAt == nil, "newest session stays open")
+check(sanitizedLoaded.count == 1, "sanitize drops unconfirmed invalid inferred session")
+check(sanitizedLoaded[0].startedAt == later.startedAt && sanitizedLoaded[0].endedAt == nil, "valid definitive active session survives sanitize")
+check(sanitizedLoaded[0].batteryBefore == 50, "valid persisted battery survives sanitize")
+
+// Old-version sleep artifacts: an inferred session with a battery drop, a
+// multi-day inferred session with no battery gain, and an 18h inferred
+// session must all be dropped so "上次充电" no longer points at yesterday.
+let realOldCharge = ChargeSession(
+    startedAt: chargeDate(2026, 12, 18, 22, 0),
+    endedAt: chargeDate(2026, 12, 18, 22, 40),
+    batteryBefore: 15,
+    batteryAfter: 100,
+    isDefinitive: true
+)
+let sleepArtifact = ChargeSession(
+    startedAt: chargeDate(2026, 12, 22, 18, 5),
+    endedAt: chargeDate(2026, 12, 23, 18, 42),
+    batteryBefore: 55,
+    batteryAfter: 35,
+    isDefinitive: false
+)
+let multiDayArtifact = ChargeSession(
+    startedAt: chargeDate(2026, 12, 15, 9, 0),
+    endedAt: chargeDate(2026, 12, 17, 9, 0),
+    batteryBefore: 40,
+    batteryAfter: 80,
+    isDefinitive: false
+)
+let absurdDefinitive = ChargeSession(
+    startedAt: chargeDate(2026, 12, 17, 9, 0),
+    endedAt: chargeDate(2026, 12, 19, 9, 0),
+    batteryBefore: 10,
+    batteryAfter: 100,
+    isDefinitive: true
+)
+let inferredActiveArtifact = ChargeSession(
+    startedAt: chargeDate(2026, 12, 23, 18, 0),
+    endedAt: nil,
+    batteryBefore: 55,
+    batteryAfter: nil,
+    isDefinitive: false,
+    lastSeenAt: chargeDate(2026, 12, 24, 9, 0)
+)
+chargeStore.save([realOldCharge, sleepArtifact, multiDayArtifact, absurdDefinitive, inferredActiveArtifact])
+let cleaned = chargeStore.load()
+check(cleaned == [realOldCharge], "sanitize drops sleep artifacts / absurd sessions and keeps the last real charge")
+check(cleaned.last?.endedAt == realOldCharge.endedAt, "last charge after cleanup is the real historical charge")
+
+// Sleep artifact that spans less than 12h but still shows a battery drop is dropped.
+let shortSleepArtifact = ChargeSession(
+    startedAt: chargeDate(2026, 12, 23, 2, 0),
+    endedAt: chargeDate(2026, 12, 23, 7, 0),
+    batteryBefore: 55,
+    batteryAfter: 54,
+    isDefinitive: false
+)
+check(ChargeTracker.sanitize([shortSleepArtifact]).isEmpty, "short sleep with lower battery is dropped")
+
 chargeDefaults.set(Data("not json".utf8), forKey: ChargeHistoryStore.sessionsKey)
 check(chargeStore.load().isEmpty, "corrupt persisted charge data loads empty")
 chargeStore.clear()
@@ -798,6 +991,60 @@ check(summaryCompleted.estimatedFullRuntimeSeconds == 80000, "summary: estimated
 let staleActive = ChargeSession(startedAt: fmtEnd, endedAt: nil, batteryBefore: 10, batteryAfter: nil, isDefinitive: true)
 let summaryStale = ChargeSummary.make(sessions: [fmtSession, staleActive], activity: nil, currentBattery: 76, at: fmtEnd.addingTimeInterval(fiveHours20))
 check(summaryStale.phase == .completed && summaryStale.session?.startedAt == fmtSession.startedAt, "summary: stale active session ignored when not charging")
+// Inferred dock / full standby without a confirmed tracked session must not
+// show an accumulating charging phase: show the last real completed charge.
+let summaryInferred = ChargeSummary.make(
+    sessions: [fmtSession],
+    activity: .inferredDock,
+    currentBattery: 76,
+    at: fmtEnd.addingTimeInterval(fiveHours20)
+)
+check(summaryInferred.phase == .completed && summaryInferred.activity == nil, "summary: inferred dock shows last real charge, not charging phase")
+check(summaryInferred.session?.startedAt == fmtSession.startedAt && summaryInferred.chargingSeconds == nil, "summary: inferred dock has no fabricated charging elapsed")
+let summaryFullStandby = ChargeSummary.make(
+    sessions: [fmtSession],
+    activity: .fullStandby,
+    currentBattery: 76,
+    at: fmtEnd.addingTimeInterval(fiveHours20)
+)
+check(summaryFullStandby.phase == .completed, "summary: full standby shows last real charge")
+let summaryInferredEmpty = ChargeSummary.make(sessions: [], activity: .inferredDock, currentBattery: 76, at: fmtEnd.addingTimeInterval(fiveHours20))
+check(summaryInferredEmpty.phase == .none, "summary: inferred dock with no history shows no record")
+
+// End-to-end: sleep artifact is discarded, leaving the real last charge of
+// several days ago; usage / battery change / estimate reflect that session
+// (not "yesterday" / 18h36m).
+let realEnd = chargeDate(2026, 12, 21, 22, 40)
+let realSession = ChargeSession(
+    startedAt: realEnd.addingTimeInterval(-40 * 60),
+    endedAt: realEnd,
+    batteryBefore: 15,
+    batteryAfter: 100,
+    isDefinitive: true
+)
+let artifact = ChargeSession(
+    startedAt: chargeDate(2026, 12, 22, 18, 5),
+    endedAt: chargeDate(2026, 12, 23, 18, 42),
+    batteryBefore: 55,
+    batteryAfter: 35,
+    isDefinitive: false
+)
+let nowAfterCleanup = chargeDate(2026, 12, 24, 16, 42)
+let cleanedSummary = ChargeSummary.make(
+    sessions: ChargeTracker.sanitize([realSession, artifact]),
+    activity: nil,
+    currentBattery: 60,
+    at: nowAfterCleanup
+)
+check(cleanedSummary.phase == .completed, "e2e: real charge summary shown after cleanup")
+check(cleanedSummary.session?.startedAt == realSession.startedAt && cleanedSummary.session?.endedAt == realEnd, "e2e: last charge is the real session (not yesterday)")
+check(cleanedSummary.chargeDurationSeconds == 40 * 60, "e2e: charge duration is the real 40 minutes")
+let usedSinceReal = nowAfterCleanup.timeIntervalSince(realEnd)
+check(cleanedSummary.usedSeconds == usedSinceReal, "e2e: used time measured from real charge end")
+check(cleanedSummary.startBattery == 100 && cleanedSummary.dropPercent == 40, "e2e: battery change 100% -> 60%")
+// 3 days / 40% drop => 7.5 days full runtime (within 14-day window).
+check(cleanedSummary.estimatedFullRuntimeSeconds == usedSinceReal * 100 / 40, "e2e: estimate derived from real session data")
+check(ChargeFormat.relativeDateTime(realEnd, now: nowAfterCleanup, calendar: chargeFixedCalendar) == "12月21日 22:40", "e2e: last charge formats as real date, not yesterday")
 
 // Formatting (zh_CN, fixed Asia/Shanghai calendar).
 let nowForFormat = chargeDate(2026, 12, 20, 20, 0)

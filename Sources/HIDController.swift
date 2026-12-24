@@ -158,9 +158,18 @@ final class HIDController {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.log("system will sleep")
+            self?.handleSystemWillSleep()
         }
         wakeObservers.append(sleep)
+    }
+
+    private func handleSystemWillSleep() {
+        log("system will sleep")
+        guard chargeTrackingEnabled else { return }
+        if chargeTracker.suspendForSystemSleep(at: Date()) {
+            chargeStore.save(chargeTracker.sessions)
+            onChargeChange?(chargeTracker.sessions)
+        }
     }
 
     private func handleWake() {

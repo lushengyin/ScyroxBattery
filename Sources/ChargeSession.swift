@@ -67,6 +67,14 @@ struct ChargeSession: Codable, Equatable {
 
 /// Pure state machine that turns `DeviceState` observations into persisted
 /// charge sessions.
+///
+/// Only the mouse's definitive charging signal (card byte[5] == 1 or 0x20
+/// notification) is treated as confirmed charging. A dropped wireless link is
+/// indistinguishable from the mouse going to sleep / idle, so it never opens
+/// or extends a persisted session by itself: such an interval is held as a
+/// pending dock inference and only becomes a session when the first reading
+/// after reconnecting proves the battery actually rose. Sleep / idle intervals
+/// therefore never count as charging time.
 struct ChargeTracker {
     /// A charging signal briefly disappearing and coming back within this
     /// window (quick dock/undock blip, wireless notification jitter, HID
@@ -75,6 +83,17 @@ struct ChargeTracker {
     /// Window after a reconnect in which a 99% reading is treated as the
     /// mouse's transient 0x63 wake value.
     static let transientWakeWindow: TimeInterval = 0.5
+    /// Maximum gap between two fresh device observations that may still be
+    /// counted as one continuous charging session. Longer gaps (system
+    /// sleep, app quit, HID silence / no data) are excluded: the previous
+    /// session ends at its last observed moment and a new one starts after
+    /// charging is observed again.
+    static let maxObservationGap: TimeInterval = 120
+    /// Upper bounds for plausible single-session durations. Sessions longer
+    /// than these are treated as stale/abnormal artifacts (e.g. an old
+    /// inferred session spanning a multi-hour sleep gap) and dropped.
+    static let maxInferredChargeDuration: TimeInterval = 12 * 60 * 60
+    static let maxDefinitiveChargeDuration: TimeInterval = 12 * 60 * 60
     /// Number of recent sessions kept in history.
     static let maxSessions = 10
 
@@ -88,6 +107,22 @@ struct ChargeTracker {
     /// An active session loaded from disk; until we observe a real state we
     /// cannot tell whether charging is still underway.
     private var restoredActiveSession = false
+    /// An inferred dock interval that has not been confirmed by a battery
+    /// increase yet. Never persisted and never counted in `sessions` until the
+    /// mouse reconnects with a higher reading.
+    private var pendingDock: PendingDock?
+
+    private struct PendingDock {
+        var startedAt: Date
+        var batteryBefore: Int?
+        var endedAt: Date?
+        var batteryAfter: Int?
+        var endedByReconnect: Bool
+        var lastSeenAt: Date
+        /// True when this offline interval started right after a validated
+        /// inferred session ended (quick re-dock blip to merge).
+        var mergeWithLast: Bool
+    }
 
     init(sessions: [ChargeSession] = []) {
         let sanitized = Self.sanitize(sessions)
@@ -107,11 +142,16 @@ struct ChargeTracker {
         sessions.last(where: { $0.endedAt != nil })
     }
 
+    /// Whether an unconfirmed inferred dock interval is being tracked.
+    var hasPendingDockInference: Bool { pendingDock != nil }
+
     /// Normalize loaded/persisted sessions: clamp invalid battery values, fix
-    /// reversed intervals, ensure only the newest session can be open, cap the
+    /// reversed intervals, ensure only the newest session can be open, drop
+    /// sessions that cannot represent real charging (unconfirmed inferred
+    /// sessions such as sleep/idle periods, or absurd durations), cap the
     /// history length.
     static func sanitize(_ raw: [ChargeSession]) -> [ChargeSession] {
-        var result = raw
+        var result = raw.sorted { $0.startedAt < $1.startedAt }
         for index in result.indices {
             if let battery = result[index].batteryBefore, !(0...100).contains(battery) {
                 result[index].batteryBefore = nil
@@ -132,10 +172,35 @@ struct ChargeTracker {
                 result[index].endedByReconnect = false
             }
         }
+        result = result.filter { isValidStoredSession($0) }
         if result.count > maxSessions {
             result.removeFirst(result.count - maxSessions)
         }
         return result
+    }
+
+    /// A persisted session is kept only when it can be trusted as real
+    /// charging evidence. Inferred sessions must be completed, show a real
+    /// battery increase, and stay within a plausible duration; open inferred
+    /// sessions are never persisted (they are only a live guess). Definitive
+    /// sessions are kept unless their duration is absurd.
+    private static func isValidStoredSession(_ session: ChargeSession) -> Bool {
+        if !session.isDefinitive {
+            guard let endedAt = session.endedAt else { return false }
+            guard let before = session.batteryBefore,
+                  let after = session.batteryAfter,
+                  (0...100).contains(before),
+                  (0...100).contains(after),
+                  after > before
+            else { return false }
+            let duration = endedAt.timeIntervalSince(session.startedAt)
+            return duration > 0 && duration <= maxInferredChargeDuration
+        }
+        if let endedAt = session.endedAt {
+            let duration = endedAt.timeIntervalSince(session.startedAt)
+            if duration > maxDefinitiveChargeDuration { return false }
+        }
+        return true
     }
 
     /// Feed a new `DeviceState` observation at `now`. Returns true when the
@@ -148,12 +213,13 @@ struct ChargeTracker {
 
         // Receiver disconnect transition: charging cannot be confirmed without
         // the receiver (the dock itself is powered by the receiver), so close
-        // an active session at this moment.
+        // an active session at this moment and drop any unconfirmed inference.
         if lastReceiverConnected && !receiverConnected {
             lastReceiverConnected = false
             if let index = activeIndex {
-                finishSession(at: index, endedAt: now, byReconnect: false)
+                finishSession(at: index, endedAt: endTimeForActive(now: now), byReconnect: false)
             }
+            pendingDock = nil
             restoredActiveSession = false
             return sessions != before
         }
@@ -169,71 +235,207 @@ struct ChargeTracker {
         }
         lastObservedUpdate = updateDate
 
-        if let activity {
-            if let index = activeIndex {
-                sessions[index].lastSeenAt = max(sessions[index].lastSeenAt, now)
-                if activity == .definitive {
-                    sessions[index].isDefinitive = true
-                }
-            } else if let lastIndex = sessions.indices.last,
-                      let endedAt = sessions[lastIndex].endedAt,
-                      now.timeIntervalSince(endedAt) <= Self.debounceInterval {
-                // Quick re-dock / blip: continue the session we just ended.
-                sessions[lastIndex].endedAt = nil
-                sessions[lastIndex].batteryAfter = nil
-                sessions[lastIndex].endedByReconnect = false
-                sessions[lastIndex].lastSeenAt = max(sessions[lastIndex].lastSeenAt, now)
-                if activity == .definitive {
-                    sessions[lastIndex].isDefinitive = true
-                }
-            } else {
-                let beforeBattery: Int?
-                if state.hasBatteryReading {
-                    beforeBattery = state.battery
-                } else {
-                    beforeBattery = state.lastKnownBattery
-                }
-                let validBefore = beforeBattery.flatMap { (0...100).contains($0) ? $0 : nil }
-                sessions.append(
-                    ChargeSession(
-                        startedAt: now,
-                        endedAt: nil,
-                        batteryBefore: validBefore,
-                        batteryAfter: nil,
-                        isDefinitive: activity == .definitive,
-                        lastSeenAt: now
-                    )
-                )
-                if sessions.count > Self.maxSessions {
-                    sessions.removeFirst(sessions.count - Self.maxSessions)
-                }
-            }
+        if activity == .definitive {
+            pendingDock = nil
+            handleDefinitive(state: state, now: now)
             restoredActiveSession = false
             return sessions != before
         }
 
-        // Not charging. Ignore intermediate states while restoring persisted
-        // data (lastUpdate == nil) so a relaunch does not close a live session.
-        guard state.lastUpdate != nil else {
-            return sessions != before
-        }
-
+        // Not definitively charging: end any active confirmed session. If the
+        // last observation was long ago (system sleep / no data), end at that
+        // last observed moment instead of counting the silent gap.
         if let index = activeIndex {
-            let endAt: Date
-            if restoredActiveSession {
-                endAt = min(now, max(sessions[index].lastSeenAt, sessions[index].startedAt))
-            } else {
-                endAt = now
-            }
-            // A reconnect end only applies to inferred dock sessions: the mouse
-            // was offline on the dock and just came back online. A definitive
-            // charging session that simply stops while the mouse stays linked
-            // is not a wake/reconnect.
+            let endAt = endTimeForActive(now: now)
             let byReconnect = state.mouseConnected && !sessions[index].isDefinitive
             finishSession(at: index, endedAt: endAt, byReconnect: byReconnect)
         }
         restoredActiveSession = false
 
+        if activity == .inferredDock {
+            handleInferredDock(state: state, now: now)
+        } else {
+            handlePendingDockEnd(state: state, activity: activity, now: now)
+            if activity == nil {
+                fillBatteryAfter(state: state, now: now)
+            }
+        }
+        return sessions != before
+    }
+
+    private mutating func handleDefinitive(state: DeviceState, now: Date) {
+        if let index = activeIndex {
+            let gap = now.timeIntervalSince(sessions[index].lastSeenAt)
+            if gap > Self.maxObservationGap {
+                // Unobserved gap: close at the last observed moment and start a
+                // fresh session so the silent interval is never counted.
+                let lastSeen = max(sessions[index].lastSeenAt, sessions[index].startedAt)
+                finishSession(at: index, endedAt: lastSeen, byReconnect: false)
+                startDefinitiveSession(state: state, now: now)
+            } else {
+                sessions[index].lastSeenAt = max(sessions[index].lastSeenAt, now)
+                sessions[index].isDefinitive = true
+            }
+            return
+        }
+        if let lastIndex = sessions.indices.last,
+           let endedAt = sessions[lastIndex].endedAt,
+           sessions[lastIndex].isDefinitive,
+           now.timeIntervalSince(endedAt) <= Self.debounceInterval {
+            // Quick blip in a definitive charging signal: continue the session.
+            sessions[lastIndex].endedAt = nil
+            sessions[lastIndex].batteryAfter = nil
+            sessions[lastIndex].endedByReconnect = false
+            sessions[lastIndex].lastSeenAt = max(sessions[lastIndex].lastSeenAt, now)
+            return
+        }
+        startDefinitiveSession(state: state, now: now)
+    }
+
+    private mutating func startDefinitiveSession(state: DeviceState, now: Date) {
+        let beforeBattery: Int?
+        if state.hasBatteryReading {
+            beforeBattery = state.battery
+        } else {
+            beforeBattery = state.lastKnownBattery
+        }
+        let validBefore = beforeBattery.flatMap { (0...100).contains($0) ? $0 : nil }
+        appendSession(
+            ChargeSession(
+                startedAt: now,
+                endedAt: nil,
+                batteryBefore: validBefore,
+                batteryAfter: nil,
+                isDefinitive: true,
+                lastSeenAt: now
+            )
+        )
+    }
+
+    private mutating func handleInferredDock(state: DeviceState, now: Date) {
+        if var pending = pendingDock {
+            if let endedAt = pending.endedAt {
+                if now.timeIntervalSince(endedAt) <= Self.debounceInterval {
+                    // Quick blip back to link-down: continue the same pending interval.
+                    pending.endedAt = nil
+                    pending.endedByReconnect = false
+                    pending.batteryAfter = nil
+                    pending.lastSeenAt = max(pending.lastSeenAt, now)
+                    pendingDock = pending
+                } else {
+                    pendingDock = makePendingDock(state: state, now: now)
+                }
+            } else {
+                pending.lastSeenAt = max(pending.lastSeenAt, now)
+                pendingDock = pending
+            }
+            return
+        }
+        pendingDock = makePendingDock(state: state, now: now)
+    }
+
+    private func makePendingDock(state: DeviceState, now: Date) -> PendingDock {
+        let rawBefore = state.lastKnownBattery ?? state.battery
+        let before = rawBefore.flatMap { (0...100).contains($0) ? $0 : nil }
+        let mergeWithLast: Bool = {
+            guard let last = sessions.last,
+                  !last.isDefinitive,
+                  let endedAt = last.endedAt
+            else { return false }
+            return now.timeIntervalSince(endedAt) <= Self.debounceInterval
+        }()
+        return PendingDock(
+            startedAt: now,
+            batteryBefore: before,
+            endedAt: nil,
+            batteryAfter: nil,
+            endedByReconnect: false,
+            lastSeenAt: now,
+            mergeWithLast: mergeWithLast
+        )
+    }
+
+    /// The wireless link came back up (or the state stopped looking like a
+    /// dock inference). Close the pending interval and wait for the first
+    /// valid, non-transient reading to decide whether it was a real charge.
+    private mutating func handlePendingDockEnd(state: DeviceState, activity: ChargeActivity?, now: Date) {
+        guard var pending = pendingDock else { return }
+        if pending.endedAt == nil {
+            pending.endedAt = now
+            pending.endedByReconnect = state.mouseConnected
+        }
+        if let battery = candidateBatteryAfter(state: state, activity: activity, pending: pending, now: now) {
+            pending.batteryAfter = battery
+            pendingDock = nil
+            finalizePendingDock(pending)
+        } else {
+            pendingDock = pending
+        }
+    }
+
+    private func candidateBatteryAfter(
+        state: DeviceState,
+        activity: ChargeActivity?,
+        pending: PendingDock,
+        now: Date
+    ) -> Int? {
+        let end = pending.endedAt ?? now
+        let value: Int?
+        if state.hasBatteryReading, let battery = state.battery, (0...100).contains(battery) {
+            value = battery
+        } else if activity == .fullStandby, let last = state.lastKnownBattery, (0...100).contains(last) {
+            // Reaching 100% while offline is positive evidence for a dock charge.
+            value = last
+        } else {
+            value = nil
+        }
+        guard let value else { return nil }
+        let sinceEnd = now.timeIntervalSince(end)
+        let inWakeWindow = sinceEnd >= 0 && sinceEnd <= Self.transientWakeWindow
+        let isTransient = pending.endedByReconnect && value == 99 && inWakeWindow
+        return isTransient ? nil : value
+    }
+
+    /// Only an inferred interval with a real battery gain and a plausible
+    /// duration becomes a completed session. Sleep/idle intervals (battery
+    /// unchanged or lower), long stale intervals, and intervals with unknown
+    /// before/after readings are discarded.
+    private mutating func finalizePendingDock(_ pending: PendingDock) {
+        guard let endedAt = pending.endedAt, endedAt >= pending.startedAt else { return }
+        let duration = endedAt.timeIntervalSince(pending.startedAt)
+        guard duration > 0, duration <= Self.maxInferredChargeDuration else { return }
+        guard let before = pending.batteryBefore,
+              let after = pending.batteryAfter,
+              (0...100).contains(before),
+              (0...100).contains(after),
+              after > before
+        else { return }
+
+        if pending.mergeWithLast,
+           let lastIndex = sessions.indices.last,
+           !sessions[lastIndex].isDefinitive,
+           let lastEnd = sessions[lastIndex].endedAt,
+           pending.startedAt.timeIntervalSince(lastEnd) <= Self.debounceInterval {
+            sessions[lastIndex].endedAt = max(lastEnd, endedAt)
+            sessions[lastIndex].batteryAfter = after
+            sessions[lastIndex].endedByReconnect = pending.endedByReconnect
+            sessions[lastIndex].lastSeenAt = max(sessions[lastIndex].lastSeenAt, endedAt)
+            return
+        }
+        appendSession(
+            ChargeSession(
+                startedAt: pending.startedAt,
+                endedAt: endedAt,
+                batteryBefore: before,
+                batteryAfter: after,
+                isDefinitive: false,
+                lastSeenAt: endedAt,
+                endedByReconnect: pending.endedByReconnect
+            )
+        )
+    }
+
+    private mutating func fillBatteryAfter(state: DeviceState, now: Date) {
         // Fill batteryAfter for the most recent ended session from the first
         // valid live reading, skipping the transient 99% right after wake.
         if let index = sessions.indices.last,
@@ -249,7 +451,6 @@ struct ChargeTracker {
                 sessions[index].batteryAfter = battery
             }
         }
-        return sessions != before
     }
 
     /// Record that an active session was still running at `now` (called when
@@ -263,9 +464,38 @@ struct ChargeTracker {
         return true
     }
 
+    /// Called when the Mac is about to sleep. Any active session is pinned to
+    /// this moment so the sleep interval is not counted as charging time, and
+    /// an unconfirmed dock inference is dropped (it cannot be observed while
+    /// the system is asleep).
+    @discardableResult
+    mutating func suspendForSystemSleep(at now: Date) -> Bool {
+        pendingDock = nil
+        return touchActive(at: now)
+    }
+
     private var activeIndex: Int? {
         guard let last = sessions.indices.last, sessions[last].endedAt == nil else { return nil }
         return last
+    }
+
+    private func endTimeForActive(now: Date) -> Date {
+        guard let index = activeIndex else { return now }
+        let session = sessions[index]
+        if restoredActiveSession {
+            return min(now, max(session.lastSeenAt, session.startedAt))
+        }
+        if now.timeIntervalSince(session.lastSeenAt) > Self.maxObservationGap {
+            return max(session.lastSeenAt, session.startedAt)
+        }
+        return now
+    }
+
+    private mutating func appendSession(_ session: ChargeSession) {
+        sessions.append(session)
+        if sessions.count > Self.maxSessions {
+            sessions.removeFirst(sessions.count - Self.maxSessions)
+        }
     }
 
     private mutating func finishSession(at index: Int, endedAt: Date, byReconnect: Bool) {
@@ -273,6 +503,13 @@ struct ChargeTracker {
         sessions[index].endedAt = fixedEnd
         sessions[index].endedByReconnect = byReconnect
         sessions[index].lastSeenAt = max(sessions[index].lastSeenAt, fixedEnd)
+        let duration = fixedEnd.timeIntervalSince(sessions[index].startedAt)
+        let maxDuration = sessions[index].isDefinitive
+            ? Self.maxDefinitiveChargeDuration
+            : Self.maxInferredChargeDuration
+        if duration > maxDuration {
+            sessions.remove(at: index)
+        }
     }
 }
 
@@ -370,8 +607,18 @@ struct ChargeSummary: Equatable {
         at now: Date
     ) -> ChargeSummary {
         let validCurrent = currentBattery.flatMap { (0...100).contains($0) ? $0 : nil }
-        if let activity {
-            let active = sessions.last.flatMap { $0.endedAt == nil ? $0 : nil }
+        let active = sessions.last.flatMap { $0.endedAt == nil ? $0 : nil }
+        // Only definitive charging (or an already-tracked active session, e.g.
+        // demo fixtures) enters the charging phase. A wireless link drop is
+        // indistinguishable from sleep/idle, so inferred dock / full standby
+        // must not fabricate an actively accumulating charge session.
+        let activeActivity: ChargeActivity? = {
+            guard let activity else { return nil }
+            if activity == .definitive { return activity }
+            if active != nil { return activity }
+            return nil
+        }()
+        if let activity = activeActivity {
             let chargingSeconds = active.map { max(0, now.timeIntervalSince($0.startedAt)) }
             return ChargeSummary(
                 phase: .charging,
