@@ -379,6 +379,7 @@ struct PopoverView: View {
             sessions: model.chargeSessions,
             activity: ChargeActivity.current(for: state),
             currentBattery: state.hasBatteryReading ? state.battery : nil,
+            pendingDock: model.pendingChargeInference,
             at: now
         )
         sectionCard(title: "充电与续航") {
@@ -404,23 +405,31 @@ struct PopoverView: View {
     @ViewBuilder
     private func chargingChargeRows(_ summary: ChargeSummary, now: Date) -> some View {
         let isDefinitive = summary.activity?.isDefinitive == true
+        let isPending = summary.isPendingInference
         let startText = summary.session.map {
             ChargeFormat.relativeDateTime($0.startedAt, now: now)
         } ?? "—"
         let elapsedText = summary.chargingSeconds.map {
             ChargeFormat.duration($0)
         } ?? "—"
-        let sourceText = chargeSourceText(summary.activity)
+        let sourceText = isPending ? "底座充电（推测，待确认）" : chargeSourceText(summary.activity)
         let startHelp: String = {
             guard let session = summary.session else { return "尚未检测到充电开始时间" }
-            let source = session.isDefinitive ? "真实充电信号" : "推测（无线已断开）"
+            let source = isPending ? "底座充电推断（待鼠标唤醒后确认电量上升）" : (session.isDefinitive ? "真实充电信号" : "推测（无线已断开）")
             return "开始于 \(ChargeFormat.absoluteDateTime(session.startedAt))（本地时间）· 来源：\(source)"
         }()
+        let chargingTitle: String = {
+            if isPending { return "可能正在充电…" }
+            return summary.activity == .fullStandby ? "可能已充满…" : "充电中…"
+        }()
+        let elapsedHelp: String = isPending
+            ? "从无线断开开始计时；鼠标无线断开期间无法读取实时电量，唤醒后电量确实上升且时长合理才写入充电记录，休眠/闲置会被丢弃"
+            : "从开始充电到现在经过的时间"
         InfoRow(
             icon: isDefinitive ? "bolt.fill" : "bolt",
             tint: tint(isDefinitive ? Palette.green : Palette.lime),
             title: "本次充电",
-            value: summary.activity == .fullStandby ? "可能已充满…" : "充电中…",
+            value: chargingTitle,
             helpText: startHelp
         )
         InfoRow(
@@ -437,7 +446,7 @@ struct PopoverView: View {
             title: "已充时长",
             value: elapsedText,
             muted: summary.chargingSeconds == nil,
-            helpText: "从开始充电到现在经过的时间"
+            helpText: elapsedHelp
         )
         InfoRow(
             icon: "powerplug.fill",
@@ -464,7 +473,7 @@ struct PopoverView: View {
         case .definitive:
             return "鼠标上报了真实充电信号（设备卡片 byte[5] == 1 或 0x20 通知）"
         case .inferredDock:
-            return "鼠标无线已断开且上次电量未满，可能正在接收器充电座充电（推测）"
+            return "鼠标无线已断开且上次电量未满，可能正在接收器充电座充电（推测）；无线断开期间协议不上报实时电量，鼠标重新连接后电量确实上升才会确认本次充电记录"
         case .fullStandby:
             return "鼠标无线已断开且上次电量为 100%，可能已充满或正在充电座充电（推测）"
         case nil:
@@ -479,8 +488,14 @@ struct PopoverView: View {
             let usedSeconds = summary.usedSeconds ?? 0
             let durationText = ChargeFormat.chargeRange(start: session.startedAt, end: endedAt)
             let source = session.isDefinitive ? "真实充电信号" : "底座充电（推测）"
-            let lastChargeHelp = "充电结束于 \(ChargeFormat.absoluteDateTime(endedAt))（本地时间）· 充电时段 \(durationText) · 来源：\(source)"
-            let changeText = ChargeFormat.batteryChangeText(
+            let speedHelp = ChargeFormat.chargeSpeedText(
+                before: session.batteryBefore,
+                after: session.batteryAfter,
+                duration: summary.chargeDurationSeconds ?? 0
+            )
+            let lastChargeHelp = "充电结束于 \(ChargeFormat.absoluteDateTime(endedAt))（本地时间）· 充电时段 \(durationText) · 来源：\(source)" + (speedHelp.map { " · \($0)" } ?? "")
+            let changeText = ChargeFormat.batteryChangeDisplay(
+                before: session.batteryBefore,
                 after: session.batteryAfter,
                 current: summary.currentBattery
             )
@@ -488,10 +503,11 @@ struct PopoverView: View {
                 if session.batteryAfter == nil {
                     return "尚未收到充电结束后的有效电量读数（唤醒瞬间的 99% 瞬态读数会被忽略）"
                 }
+                let beforePart = session.batteryBefore.map { "充电前 \($0)% → " } ?? ""
                 if let current = summary.currentBattery {
-                    return "上次充电结束时 \(session.batteryAfter!)% → 当前 \(current)%"
+                    return "\(beforePart)充后 \(session.batteryAfter!)%，当前 \(current)%"
                 }
-                return "上次充电结束后的首次有效读数：\(session.batteryAfter!)%（当前鼠标未联网，无实时电量）"
+                return "\(beforePart)充后 \(session.batteryAfter!)%（当前鼠标未联网，无实时电量）"
             }()
             let estimateText = ChargeFormat.estimateText(summary.estimatedFullRuntimeSeconds)
             let estimateHelp: String = {
@@ -512,7 +528,7 @@ struct PopoverView: View {
                 tint: tint(Palette.teal),
                 title: "充电时长",
                 value: durationText,
-                helpText: "上次充电从开始到结束的时长（结束时间为鼠标离开充电座或停止充电的时间）"
+                helpText: "上次充电从开始到结束的时长（结束时间为鼠标离开充电座或停止充电的时间）" + (speedHelp.map { "；\($0)" } ?? "")
             )
             InfoRow(
                 icon: "hourglass",

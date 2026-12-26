@@ -136,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sessions: model.chargeSessions,
             activity: chargeActivity,
             currentBattery: state.hasBatteryReading ? state.battery : nil,
+            pendingDock: model.pendingChargeInference,
             at: snapshotNow
         )
         let iso = ISO8601DateFormatter()
@@ -151,7 +152,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case nil: info["chargeActivity"] = NSNull()
         }
         info["chargeSessionActive"] = chargeSummary.phase == .charging
+        info["chargeIsPendingInference"] = chargeSummary.isPendingInference
         info["chargeSessionCount"] = model.chargeSessions.count
+        if let pending = model.pendingChargeInference {
+            info["chargePendingStartedAt"] = iso.string(from: pending.startedAt)
+            info["chargePendingBatteryBefore"] = pending.batteryBefore ?? NSNull()
+            info["chargePendingEndedAt"] = pending.endedAt.map { iso.string(from: $0) } ?? NSNull()
+        } else {
+            info["chargePendingStartedAt"] = NSNull()
+            info["chargePendingBatteryBefore"] = NSNull()
+            info["chargePendingEndedAt"] = NSNull()
+        }
         if let session = chargeSummary.session {
             info["chargeStartedAt"] = iso.string(from: session.startedAt)
             info["chargeEndedAt"] = session.endedAt.map { iso.string(from: $0) } ?? NSNull()
@@ -170,6 +181,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         info["chargeDurationSeconds"] = chargeSummary.chargeDurationSeconds ?? NSNull()
         info["chargeDropPercent"] = chargeSummary.dropPercent ?? NSNull()
         info["chargeEstimatedFullRuntimeSeconds"] = chargeSummary.estimatedFullRuntimeSeconds ?? NSNull()
+        if let session = chargeSummary.session, chargeSummary.phase == .completed {
+            info["chargeSpeedText"] = ChargeFormat.chargeSpeedText(
+                before: session.batteryBefore,
+                after: session.batteryAfter,
+                duration: chargeSummary.chargeDurationSeconds ?? 0
+            ) ?? NSNull()
+        } else {
+            info["chargeSpeedText"] = NSNull()
+        }
         if let session = chargeSummary.session {
             if let endedAt = session.endedAt, chargeSummary.phase == .completed {
                 info["chargeLastTimeText"] = ChargeFormat.relativeDateTime(endedAt, now: snapshotNow)

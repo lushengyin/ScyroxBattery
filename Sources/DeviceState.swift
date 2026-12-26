@@ -33,6 +33,12 @@ struct DeviceState: Equatable {
     var mousePID: Int? = nil
     var mouseSerial: String? = nil
 
+    /// When the receiver explicitly notified that the mouse's wireless link
+    /// went down (0x2A byte[4] == 0). Unlike a blank card reply after idle,
+    /// this is an event at the transition moment and gives an accurate start
+    /// timestamp for a dock-charging inference.
+    var wirelessDisconnectedAt: Date? = nil
+
     var lastUpdate: Date? = nil
     var lastError: String? = nil
     var isRefreshing = false
@@ -97,6 +103,7 @@ extension DeviceState {
         if info.connected {
             mouseConnected = true
             inferredDockCharging = false
+            wirelessDisconnectedAt = nil
             if (0...100).contains(info.battery) {
                 battery = info.battery
                 lastKnownBattery = info.battery
@@ -150,9 +157,11 @@ extension DeviceState {
         if connected {
             mouseConnected = true
             inferredDockCharging = false
+            wirelessDisconnectedAt = nil
             lastUpdate = Date()
         } else {
             clearMouseLink()
+            wirelessDisconnectedAt = Date()
             lastUpdate = Date()
         }
     }
@@ -199,6 +208,7 @@ extension DeviceState {
         mousePID = nil
         mouseSerial = nil
         lastKnownBattery = nil
+        wirelessDisconnectedAt = nil
         lastKnownBatteryAt = nil
         inferredDockCharging = false
         isRefreshing = false

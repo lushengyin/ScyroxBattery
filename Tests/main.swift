@@ -545,6 +545,40 @@ longDockTracker.update(with: chargeState(mouse: false, lastKnown: 20, inferred: 
 longDockTracker.update(with: chargeState(mouse: true, battery: 90, lastUpdate: dockStart.addingTimeInterval(18 * 3600)), at: dockStart.addingTimeInterval(18 * 3600))
 check(longDockTracker.sessions.isEmpty, "inferred interval longer than 12h is discarded as implausible")
 
+// An explicit 0x2A link-down event (placing the mouse on the dock) resets a
+// pre-existing idle/sleep blank-card inference so pre-dock idle time is not
+// counted as charging time.
+var redockFromIdleTracker = ChargeTracker()
+let idleStart = Date(timeIntervalSince1970: 1_800_250_000)
+redockFromIdleTracker.update(with: chargeState(mouse: false, lastKnown: 50, inferred: true, lastUpdate: idleStart), at: idleStart)
+check(redockFromIdleTracker.pendingInference?.startedAt == idleStart, "precondition: idle blank-card inference starts at idle time")
+let dockEventAt = idleStart.addingTimeInterval(3600)
+let dockObservedAt = dockEventAt.addingTimeInterval(0.2)
+var dockPlacedState = chargeState(mouse: false, lastKnown: 50, inferred: true, lastUpdate: dockObservedAt)
+dockPlacedState.wirelessDisconnectedAt = dockEventAt
+redockFromIdleTracker.update(with: dockPlacedState, at: dockObservedAt)
+check(redockFromIdleTracker.pendingInference?.startedAt == dockEventAt, "explicit 0x2A link-down resets pending start to dock placement")
+let redockRemovedAt = dockObservedAt.addingTimeInterval(600)
+redockFromIdleTracker.update(with: chargeState(mouse: true, battery: 56, lastUpdate: redockRemovedAt), at: redockRemovedAt)
+if let s = redockFromIdleTracker.sessions.first {
+    check(s.startedAt == dockEventAt && s.endedAt == redockRemovedAt, "dock session excludes pre-dock idle time")
+    check(abs(s.endedAt!.timeIntervalSince(s.startedAt) - 600.2) < 0.001, "dock session duration is only post-placement time")
+} else { check(false, "dock-placed session exists") }
+
+// DeviceState records explicit wireless disconnect events and clears them on reconnect.
+var wirelessEventState = makeLiveState(battery: 60)
+check(wirelessEventState.wirelessDisconnectedAt == nil, "wireless disconnect timestamp starts nil")
+applyWirelessOff(&wirelessEventState)
+check(wirelessEventState.wirelessDisconnectedAt != nil, "0x2A disconnect records explicit timestamp")
+applyWirelessOn(&wirelessEventState)
+check(wirelessEventState.wirelessDisconnectedAt == nil, "wireless reconnect clears explicit timestamp")
+let explicitAt = Date(timeIntervalSince1970: 1_900_000_000)
+var explicitDockState = chargeState(mouse: false, lastKnown: 60, inferred: true, lastUpdate: explicitAt.addingTimeInterval(0.2))
+explicitDockState.wirelessDisconnectedAt = explicitAt
+var explicitDockTracker = ChargeTracker()
+explicitDockTracker.update(with: explicitDockState, at: explicitAt.addingTimeInterval(0.2))
+check(explicitDockTracker.pendingInference?.startedAt == explicitAt, "fresh pending uses recent explicit disconnect timestamp")
+
 // Cross-midnight dock charge (23:40 -> 00:20) is recorded with correct dates/duration.
 var crossDayTracker = ChargeTracker()
 let crossStart = chargeDate(2026, 12, 22, 23, 40)
@@ -925,6 +959,140 @@ check(chargeStore.load().isEmpty, "corrupt persisted charge data loads empty")
 chargeStore.clear()
 check(chargeStore.load().isEmpty, "clear removes persisted charge sessions")
 
+// Pending dock inference persistence and recovery across app restarts.
+let pendingStoreNow = Date(timeIntervalSince1970: 1_800_900_000)
+let pendingStore = ChargeHistoryStore(defaults: chargeDefaults, now: { pendingStoreNow })
+check(pendingStore.loadPending() == nil, "empty pending inference loads nil")
+let pendingBase = ChargePendingInference(
+    startedAt: pendingStoreNow.addingTimeInterval(-600),
+    batteryBefore: 60,
+    endedAt: nil,
+    batteryAfter: nil,
+    endedByReconnect: false,
+    lastSeenAt: pendingStoreNow.addingTimeInterval(-30),
+    mergeWithLast: false
+)
+pendingStore.savePending(pendingBase)
+check(pendingStore.loadPending() == pendingBase, "pending inference roundtrips through UserDefaults")
+check(pendingStore.loadPending()?.startedAt == pendingBase.startedAt && pendingStore.loadPending()?.batteryBefore == 60, "pending inference keeps start time and before battery")
+pendingStore.savePending(nil)
+check(pendingStore.loadPending() == nil, "savePending(nil) clears persisted pending inference")
+pendingStore.savePending(pendingBase)
+pendingStore.clear()
+check(pendingStore.loadPending() == nil, "clear removes persisted pending inference")
+
+// Pending sanitize: drop missing before battery, stale (>12h) intervals, reversals normalized.
+let stalePending = ChargePendingInference(
+    startedAt: pendingStoreNow.addingTimeInterval(-13 * 3600),
+    batteryBefore: 60,
+    endedAt: nil,
+    batteryAfter: nil,
+    endedByReconnect: false,
+    lastSeenAt: pendingStoreNow.addingTimeInterval(-13 * 3600),
+    mergeWithLast: false
+)
+check(ChargeTracker.sanitizePending(stalePending, now: pendingStoreNow) == nil, "pending inference older than 12h is dropped")
+var missingBeforePending = pendingBase
+missingBeforePending.batteryBefore = nil
+check(ChargeTracker.sanitizePending(missingBeforePending, now: pendingStoreNow) == nil, "pending inference without before battery is dropped")
+var reversedPending = pendingBase
+reversedPending.startedAt = pendingStoreNow
+reversedPending.endedAt = pendingStoreNow.addingTimeInterval(-60)
+let normalizedPending = ChargeTracker.sanitizePending(reversedPending, now: pendingStoreNow)
+check(normalizedPending?.endedAt == reversedPending.startedAt, "pending sanitize clamps reversed end to start")
+
+// Restored pending inference while still docked continues with original start.
+let restoredPendingBase = ChargePendingInference(
+    startedAt: chargeT0,
+    batteryBefore: 60,
+    endedAt: nil,
+    batteryAfter: nil,
+    endedByReconnect: false,
+    lastSeenAt: chargeT0.addingTimeInterval(120),
+    mergeWithLast: false
+)
+var restoredPendingTracker = ChargeTracker(
+    sessions: [],
+    pendingInference: restoredPendingBase,
+    now: chargeT0.addingTimeInterval(180)
+)
+check(restoredPendingTracker.hasPendingDockInference, "pending inference restored on launch")
+check(restoredPendingTracker.pendingInference?.startedAt == chargeT0, "restored pending keeps original start")
+restoredPendingTracker.update(
+    with: chargeState(mouse: false, lastKnown: 60, inferred: true, lastUpdate: chargeT0.addingTimeInterval(180)),
+    at: chargeT0.addingTimeInterval(180)
+)
+check(restoredPendingTracker.sessions.isEmpty && restoredPendingTracker.hasPendingDockInference, "still-docked relaunch keeps pending open")
+let restoredWakeAt = chargeT0.addingTimeInterval(1800)
+restoredPendingTracker.update(
+    with: chargeState(mouse: true, battery: 70, lastUpdate: restoredWakeAt),
+    at: restoredWakeAt
+)
+check(restoredPendingTracker.sessions.count == 1, "restored pending confirms after battery gain")
+if let s = restoredPendingTracker.sessions.first {
+    check(s.startedAt == chargeT0 && s.endedAt == restoredWakeAt, "restored pending session keeps original start and wake end")
+    check(s.batteryBefore == 60 && s.batteryAfter == 70, "restored pending session records before/after")
+} else { check(false, "restored pending session exists") }
+
+// Restored pending where the mouse was removed while the app was closed:
+// end at last observed docked moment, not relaunch time (gap excluded).
+var removedWhileClosedTracker = ChargeTracker(
+    sessions: [],
+    pendingInference: restoredPendingBase,
+    now: chargeT0.addingTimeInterval(3600)
+)
+let relaunchAfterRemovalAt = chargeT0.addingTimeInterval(3600)
+removedWhileClosedTracker.update(
+    with: chargeState(mouse: true, battery: 70, lastUpdate: relaunchAfterRemovalAt),
+    at: relaunchAfterRemovalAt
+)
+check(removedWhileClosedTracker.sessions.count == 1, "restored pending confirms when relaunch sees a battery gain")
+if let s = removedWhileClosedTracker.sessions.first {
+    check(s.endedAt == restoredPendingBase.lastSeenAt, "restored pending ends at last observed docked time, excluding app-off gap")
+    check(s.endedAt!.timeIntervalSince(s.startedAt) == 120, "restored pending duration is only observed dock time")
+    check(s.batteryAfter == 70, "restored pending captures relaunch battery reading")
+} else { check(false, "removed-while-closed session exists") }
+
+// Restored pending where battery fell while away is discarded (sleep/idle).
+var restoredSleepTracker = ChargeTracker(
+    sessions: [],
+    pendingInference: restoredPendingBase,
+    now: chargeT0.addingTimeInterval(3600)
+)
+restoredSleepTracker.update(
+    with: chargeState(mouse: true, battery: 55, lastUpdate: chargeT0.addingTimeInterval(3600)),
+    at: chargeT0.addingTimeInterval(3600)
+)
+check(restoredSleepTracker.sessions.isEmpty, "restored pending with lower relaunch battery is discarded")
+
+// Restored pending that ended waiting for a post-reconnect reading keeps its saved end.
+var endedPending = restoredPendingBase
+endedPending.endedAt = chargeT0.addingTimeInterval(1200)
+endedPending.endedByReconnect = true
+endedPending.lastSeenAt = endedPending.endedAt!
+var endedPendingTracker = ChargeTracker(
+    sessions: [],
+    pendingInference: endedPending,
+    now: chargeT0.addingTimeInterval(1800)
+)
+endedPendingTracker.update(
+    with: chargeState(mouse: true, battery: 68, lastUpdate: chargeT0.addingTimeInterval(1800)),
+    at: chargeT0.addingTimeInterval(1800)
+)
+check(endedPendingTracker.sessions.count == 1, "restored ended pending finalizes with saved end")
+if let s = endedPendingTracker.sessions.first {
+    check(s.endedAt == endedPending.endedAt, "restored ended pending keeps saved end time")
+    check(s.batteryAfter == 68, "restored ended pending records post-reconnect battery")
+} else { check(false, "restored ended pending session exists") }
+
+// touchActive pins pending lastSeen for a clean app quit.
+var pendingTouchTracker = ChargeTracker()
+pendingTouchTracker.update(with: chargeState(mouse: false, lastKnown: 60, inferred: true, lastUpdate: chargeT0), at: chargeT0)
+check(pendingTouchTracker.touchActive(at: chargeT0.addingTimeInterval(90)), "touchActive updates pending lastSeenAt")
+check(pendingTouchTracker.pendingInference?.lastSeenAt == chargeT0.addingTimeInterval(90), "pending lastSeenAt stored on quit")
+check(!pendingTouchTracker.touchActive(at: chargeT0.addingTimeInterval(90)), "pending touchActive with same time reports no change")
+
+
 // MARK: - Charge summary, estimate math and formatting
 
 let fmtEnd = chargeDate(2026, 12, 20, 18, 52)
@@ -1010,6 +1178,39 @@ let summaryFullStandby = ChargeSummary.make(
 check(summaryFullStandby.phase == .completed, "summary: full standby shows last real charge")
 let summaryInferredEmpty = ChargeSummary.make(sessions: [], activity: .inferredDock, currentBattery: 76, at: fmtEnd.addingTimeInterval(fiveHours20))
 check(summaryInferredEmpty.phase == .none, "summary: inferred dock with no history shows no record")
+// A live pending dock inference is surfaced as a clearly-marked charging phase
+// (start time + elapsed) instead of showing the previous session's usage.
+let pendingDockSummaryEntry = ChargePendingInference(
+    startedAt: fmtEnd.addingTimeInterval(-600),
+    batteryBefore: 60,
+    endedAt: nil,
+    batteryAfter: nil,
+    endedByReconnect: false,
+    lastSeenAt: fmtEnd.addingTimeInterval(-5),
+    mergeWithLast: false
+)
+let summaryPending = ChargeSummary.make(
+    sessions: [fmtSession],
+    activity: .inferredDock,
+    currentBattery: nil,
+    pendingDock: pendingDockSummaryEntry,
+    at: fmtEnd
+)
+check(summaryPending.phase == .charging && summaryPending.activity == .inferredDock, "summary: pending dock inference shows charging phase")
+check(summaryPending.isPendingInference, "summary: pending dock inference is flagged pending")
+check(summaryPending.session?.startedAt == fmtEnd.addingTimeInterval(-600) && summaryPending.session?.batteryBefore == 60, "summary: pending session carries start and before battery")
+check(summaryPending.chargingSeconds == 600 && summaryPending.usedSeconds == nil, "summary: pending session shows elapsed since link down, not previous usage")
+check(summaryPending.startBattery == 60, "summary: pending session start battery is last known before")
+var endedPendingEntry = pendingDockSummaryEntry
+endedPendingEntry.endedAt = fmtEnd.addingTimeInterval(-5)
+let summaryPendingEnded = ChargeSummary.make(
+    sessions: [fmtSession],
+    activity: .inferredDock,
+    currentBattery: nil,
+    pendingDock: endedPendingEntry,
+    at: fmtEnd
+)
+check(summaryPendingEnded.phase == .completed && !summaryPendingEnded.isPendingInference, "summary: ended pending (waiting for battery reading) falls back to last real charge")
 
 // End-to-end: sleep artifact is discarded, leaving the real last charge of
 // several days ago; usage / battery change / estimate reflect that session
@@ -1046,6 +1247,45 @@ check(cleanedSummary.startBattery == 100 && cleanedSummary.dropPercent == 40, "e
 check(cleanedSummary.estimatedFullRuntimeSeconds == usedSinceReal * 100 / 40, "e2e: estimate derived from real session data")
 check(ChargeFormat.relativeDateTime(realEnd, now: nowAfterCleanup, calendar: chargeFixedCalendar) == "12月21日 22:40", "e2e: last charge formats as real date, not yesterday")
 
+// Real-user scenario: dock charge 15% -> 55% over ~24 minutes; right after
+// removal the display should show the charge gain (not 55% -> 55%), and the
+// used time / estimate should be measured from the confirmed end time.
+let realWorldStart = chargeDate(2026, 12, 26, 19, 37, 19)
+let realWorldEnd = chargeDate(2026, 12, 26, 20, 1, 24)
+let realWorldSession = ChargeSession(
+    startedAt: realWorldStart,
+    endedAt: realWorldEnd,
+    batteryBefore: 15,
+    batteryAfter: 55,
+    isDefinitive: false,
+    lastSeenAt: realWorldEnd,
+    endedByReconnect: true
+)
+let realWorldNow = chargeDate(2026, 12, 26, 20, 4, 24)
+let realWorldSummary = ChargeSummary.make(
+    sessions: [realWorldSession],
+    activity: nil,
+    currentBattery: 55,
+    at: realWorldNow
+)
+check(realWorldSummary.phase == .completed, "real-world: completed after dock removal")
+check(realWorldSummary.chargeDurationSeconds == 1445, "real-world: charge duration 19:37:19–20:01:24 = 24m05s")
+check(realWorldSummary.usedSeconds == 180, "real-world: used time measured from removal")
+check(ChargeFormat.batteryChangeDisplay(before: realWorldSummary.session?.batteryBefore, after: realWorldSummary.startBattery, current: realWorldSummary.currentBattery) == "15% → 55%", "real-world: battery change shows 15% → 55% with no post-charge drop")
+check(realWorldSummary.dropPercent == 0 && realWorldSummary.estimatedFullRuntimeSeconds == nil, "real-world: no endurance estimate until battery drops")
+check(ChargeFormat.chargeSpeedText(before: 15, after: 55, duration: realWorldSummary.chargeDurationSeconds ?? 0) == "15% → 55%（+40%），平均约 100%/小时", "real-world: average charge speed ~100%/hour")
+let realWorldLaterNow = chargeDate(2026, 12, 27, 20, 1, 24)
+let realWorldLater = ChargeSummary.make(
+    sessions: [realWorldSession],
+    activity: nil,
+    currentBattery: 35,
+    at: realWorldLaterNow
+)
+check(realWorldLater.usedSeconds == 24 * 3600, "real-world: used time after one day")
+check(realWorldLater.dropPercent == 20, "real-world: drop 55 -> 35 = 20%")
+check(realWorldLater.estimatedFullRuntimeSeconds == 5 * 24 * 3600, "real-world: full-equivalent estimate = 5 days at 20%/day")
+check(ChargeFormat.batteryChangeDisplay(before: 15, after: 55, current: 35) == "55% → 35%", "real-world: after drop shows 55% → 35%")
+
 // Formatting (zh_CN, fixed Asia/Shanghai calendar).
 let nowForFormat = chargeDate(2026, 12, 20, 20, 0)
 check(ChargeFormat.relativeDateTime(chargeDate(2026, 12, 20, 18, 30), now: nowForFormat, calendar: chargeFixedCalendar) == "今天 18:30", "format: today 18:30")
@@ -1067,6 +1307,20 @@ check(ChargeFormat.batteryChangeText(after: 100, current: 76) == "100% → 76%",
 check(ChargeFormat.batteryChangeText(after: 100, current: nil) == "充后 100%", "format: battery change after only")
 check(ChargeFormat.batteryChangeText(after: nil, current: 76) == "当前 76%", "format: battery change current only")
 check(ChargeFormat.batteryChangeText(after: nil, current: nil) == "—", "format: battery change none")
+check(ChargeFormat.batteryChangeDisplay(before: 15, after: 55, current: 55) == "15% → 55%", "format: no post-charge drop shows charge gain")
+check(ChargeFormat.batteryChangeDisplay(before: 15, after: 55, current: nil) == "15% → 55%", "format: no live current shows charge gain")
+check(ChargeFormat.batteryChangeDisplay(before: 15, after: 55, current: 48) == "55% → 48%", "format: after drop uses post-charge to current")
+check(ChargeFormat.batteryChangeDisplay(before: 12, after: 100, current: 76) == "100% → 76%", "format: display keeps after→current for usage")
+check(ChargeFormat.batteryChangeDisplay(before: 12, after: 100, current: 100) == "12% → 100%", "format: full charge with no drop shows 12→100")
+check(ChargeFormat.batteryChangeDisplay(before: nil, after: 100, current: 100) == "充后 100%", "format: equal after/current without before shows 充后")
+check(ChargeFormat.batteryChangeDisplay(before: 100, after: 100, current: 100) == "充后 100%", "format: unchanged battery shows 充后")
+check(ChargeFormat.batteryChangeDisplay(before: nil, after: nil, current: 76) == "当前 76%", "format: display falls back to current")
+check(ChargeFormat.batteryChangeDisplay(before: nil, after: nil, current: nil) == "—", "format: display falls back to dash")
+check(ChargeFormat.chargeSpeedText(before: 15, after: 55, duration: 24 * 60) == "15% → 55%（+40%），平均约 100%/小时", "format: charge speed text +40% in 24 min")
+check(ChargeFormat.chargeSpeedText(before: 50, after: 51, duration: 3600) == "50% → 51%（+1%），平均约 1.0%/小时", "format: sub-10 charge speed keeps one decimal")
+check(ChargeFormat.chargeSpeedText(before: nil, after: 55, duration: 600) == nil, "format: no speed without before battery")
+check(ChargeFormat.chargeSpeedText(before: 55, after: 55, duration: 600) == nil, "format: no speed without gain")
+check(ChargeFormat.chargeSpeedText(before: 15, after: 55, duration: 0) == nil, "format: no speed with zero duration")
 check(ChargeFormat.estimateText(nil) == "数据不足", "format: no estimate -> 数据不足")
 check(ChargeFormat.estimateText(80000) == "约 22 小时 13 分（估算）", "format: estimate text")
 

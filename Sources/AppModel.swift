@@ -5,6 +5,7 @@ import ServiceManagement
 final class AppModel: ObservableObject {
     @Published var state = DeviceState()
     @Published var chargeSessions: [ChargeSession] = []
+    @Published var pendingChargeInference: ChargePendingInference?
     @Published var launchAtLogin = false
     @Published var launchAtLoginMessage: String?
 
@@ -24,15 +25,18 @@ final class AppModel: ObservableObject {
             guard let self, self.demoStateName == nil else { return }
             self.state = newState
         }
-        hid.onChargeChange = { [weak self] sessions in
+        hid.onChargeChange = { [weak self] sessions, pending in
             guard let self, self.demoStateName == nil else { return }
             self.chargeSessions = sessions
+            self.pendingChargeInference = pending
         }
         if let demo, let demoState {
             state = demoState
             chargeSessions = AppModel.makeDemoChargeSessions(demo, now: Date())
+            pendingChargeInference = nil
         } else {
             chargeSessions = hid.chargeSessions
+            pendingChargeInference = hid.chargePendingInference
         }
         refreshLaunchAtLogin()
     }

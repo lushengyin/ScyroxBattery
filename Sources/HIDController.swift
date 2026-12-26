@@ -8,6 +8,7 @@ import IOKit.hid
 final class HIDController {
     static let vendorIDs: [Int] = [0x395A, 0x2FE3]
     static let pollInterval: TimeInterval = 30
+    static let fastPollInterval: TimeInterval = 5
     static let requestTimeout: TimeInterval = 2.0
 
     private let manager: IOHIDManager
@@ -16,6 +17,7 @@ final class HIDController {
     private let reportBufferCapacity = 4096
 
     private var pollTimer: Timer?
+    private var fastPollTimer: Timer?
     private var timeoutWorkItem: DispatchWorkItem?
     private var pendingRequestID: Int?
     private var requestCounter = 0
@@ -38,11 +40,16 @@ final class HIDController {
         }
     }
     var onChange: ((DeviceState) -> Void)?
-    var onChargeChange: (([ChargeSession]) -> Void)?
+    var onChargeChange: (([ChargeSession], ChargePendingInference?) -> Void)?
 
     /// Recent charge sessions (oldest first; the last one may be active).
     var chargeSessions: [ChargeSession] {
         chargeTracker.sessions
+    }
+
+    /// Unconfirmed dock inference currently being tracked, if any.
+    var chargePendingInference: ChargePendingInference? {
+        chargeTracker.pendingInference
     }
 
     init(
@@ -53,7 +60,10 @@ final class HIDController {
         self.history = history
         self.chargeStore = chargeStore
         self.chargeTrackingEnabled = chargeTrackingEnabled
-        self.chargeTracker = ChargeTracker(sessions: chargeStore.load())
+        self.chargeTracker = ChargeTracker(
+            sessions: chargeStore.load(),
+            pendingInference: chargeStore.loadPending()
+        )
         debugLogging = ProcessInfo.processInfo.environment["SCYROX_BATTERY_DEBUG"] == "1"
         manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
 
@@ -95,12 +105,21 @@ final class HIDController {
     }
 
     func stop() {
-        if chargeTrackingEnabled, chargeTracker.touchActive(at: Date()) {
-            chargeStore.save(chargeTracker.sessions)
-            onChargeChange?(chargeTracker.sessions)
+        if chargeTrackingEnabled {
+            let changed = chargeTracker.touchActive(at: Date())
+            let pending = chargeTracker.pendingInference
+            if changed {
+                chargeStore.save(chargeTracker.sessions)
+            }
+            chargeStore.savePending(pending)
+            if changed || pending != nil {
+                onChargeChange?(chargeTracker.sessions, pending)
+            }
         }
         pollTimer?.invalidate()
         pollTimer = nil
+        fastPollTimer?.invalidate()
+        fastPollTimer = nil
         timeoutWorkItem?.cancel()
         timeoutWorkItem = nil
         for observer in wakeObservers {
@@ -133,6 +152,21 @@ final class HIDController {
         }
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
+        // While the mouse is off-link (sleep/dock) or charging, the USB
+        // receiver/notifications are the only way to learn about a wake or a
+        // fresh reading; poll more often so the UI refreshes promptly.
+        let fast = Timer(timeInterval: HIDController.fastPollInterval, repeats: true) { [weak self] _ in
+            self?.fastPollTick()
+        }
+        RunLoop.main.add(fast, forMode: .common)
+        fastPollTimer = fast
+    }
+
+    private func fastPollTick() {
+        guard device != nil else { return }
+        if !state.mouseConnected || state.isDefinitiveCharging || state.showsLastKnownBattery {
+            requestCardInfo(force: false)
+        }
     }
 
     private func pollTick() {
@@ -168,7 +202,8 @@ final class HIDController {
         guard chargeTrackingEnabled else { return }
         if chargeTracker.suspendForSystemSleep(at: Date()) {
             chargeStore.save(chargeTracker.sessions)
-            onChargeChange?(chargeTracker.sessions)
+            chargeStore.savePending(nil)
+            onChargeChange?(chargeTracker.sessions, nil)
         }
     }
 
@@ -496,13 +531,38 @@ final class HIDController {
 
     private func updateChargeTracking() {
         guard chargeTrackingEnabled else { return }
+        let beforePendingSignature = pendingSignature(chargeTracker.pendingInference)
         let changed = chargeTracker.update(with: state, at: Date())
-        guard changed else { return }
-        chargeStore.save(chargeTracker.sessions)
-        onChargeChange?(chargeTracker.sessions)
-        if let session = chargeTracker.sessions.last {
+        let pending = chargeTracker.pendingInference
+        let pendingChanged = beforePendingSignature != pendingSignature(pending)
+        guard changed || pendingChanged else { return }
+        if changed {
+            chargeStore.save(chargeTracker.sessions)
+        }
+        if pendingChanged {
+            chargeStore.savePending(pending)
+        }
+        onChargeChange?(chargeTracker.sessions, pending)
+        if changed, let session = chargeTracker.sessions.last {
             log("charge sessions (\(chargeTracker.sessions.count)): latest started=\(ISO8601DateFormatter().string(from: session.startedAt)) ended=\(session.endedAt.map { ISO8601DateFormatter().string(from: $0) } ?? "active") before=\(session.batteryBefore.map(String.init) ?? "-") after=\(session.batteryAfter.map(String.init) ?? "-") definitive=\(session.isDefinitive)")
         }
+        if pendingChanged, let pending {
+            log("charge pending dock: started=\(ISO8601DateFormatter().string(from: pending.startedAt)) before=\(pending.batteryBefore.map(String.init) ?? "-") ended=\(pending.endedAt.map { ISO8601DateFormatter().string(from: $0) } ?? "open")")
+        }
+    }
+
+    /// Persistence signature for pending inference, ignoring `lastSeenAt`
+    /// refreshes so normal polls do not rewrite UserDefaults every few seconds.
+    private func pendingSignature(_ pending: ChargePendingInference?) -> String {
+        guard let pending else { return "" }
+        return [
+            String(pending.startedAt.timeIntervalSince1970),
+            pending.batteryBefore.map(String.init) ?? "-",
+            pending.endedAt.map { String($0.timeIntervalSince1970) } ?? "-",
+            pending.batteryAfter.map(String.init) ?? "-",
+            pending.endedByReconnect ? "1" : "0",
+            pending.mergeWithLast ? "1" : "0",
+        ].joined(separator: "|")
     }
 
     // MARK: - Helpers
